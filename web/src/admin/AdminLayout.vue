@@ -224,7 +224,9 @@ nav {
 /* 后台各页共用 */
 .page {
   padding: 26px 30px 40px;
-  max-width: 1320px;
+  /* 普通宽屏铺满；超宽屏才限宽并居中，避免一侧留大片空白 */
+  max-width: 1760px;
+  margin: 0 auto;
 }
 .page-head {
   display: flex;
