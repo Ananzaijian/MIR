@@ -157,7 +157,7 @@ const rejectPicked = () => reject(selectable.value.filter((r) => picked.value.ha
               </td>
               <td>
                 <div class="thumbs">
-                  <img v-for="p in r.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="现场照片" loading="lazy" @click="viewPhoto(p.url)" />
+                  <img v-for="(p, i) in r.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="现场照片" loading="lazy" @click="viewPhoto(r.photos.filter((p) => p.thumb).map((p) => p.url), i)" />
                   <span v-if="r.photos.some((p) => p.purged)" class="thumb gone">已清理</span>
                 </div>
               </td>

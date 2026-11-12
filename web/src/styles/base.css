@@ -464,7 +464,8 @@ textarea {
   background: var(--red);
 }
 
-.empty {
+/* 空状态提示。状态色点和色块也用 empty 表示"没放物料"，排除掉，不然会被撑大变形 */
+.empty:not(.dot):not(.st-block) {
   padding: 44px 16px;
   text-align: center;
   color: var(--ink3);

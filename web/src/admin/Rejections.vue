@@ -117,7 +117,7 @@ const count = (k) => (data.value ? (k ? data.value.counts[k] : data.value.counts
               <td>
                 <div class="rec">
                   <div class="thumbs">
-                    <img v-for="p in r.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="被驳回的照片" loading="lazy" @click="viewPhoto(p.url)" />
+                    <img v-for="(p, i) in r.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="被驳回的照片" loading="lazy" @click="viewPhoto(r.photos.filter((p) => p.thumb).map((p) => p.url), i)" />
                     <span v-if="r.photos.some((p) => p.purged)" class="thumb gone">已清理</span>
                   </div>
                   <div>
@@ -133,7 +133,7 @@ const count = (k) => (data.value ? (k ? data.value.counts[k] : data.value.counts
               <td>
                 <div v-if="r.next" class="rec">
                   <div class="thumbs">
-                    <img v-for="p in r.next.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="新记录的照片" loading="lazy" @click="viewPhoto(p.url)" />
+                    <img v-for="(p, i) in r.next.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="新记录的照片" loading="lazy" @click="viewPhoto(r.next.photos.filter((p) => p.thumb).map((p) => p.url), i)" />
                   </div>
                   <div>
                     <p class="num"><b>{{ fmtQty(r.next.qty) }}</b> {{ r.unit }} <span v-if="r.next.status !== 'normal'" class="tag red" style="margin-left: 4px">又被驳回</span></p>

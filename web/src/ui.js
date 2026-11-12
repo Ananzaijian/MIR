@@ -1,7 +1,7 @@
 // 管理后台用的轻量提示和确认框（手机端用 Vant 自带的）
 import { reactive } from 'vue';
 
-export const ui = reactive({ toasts: [], dialog: null, photo: null });
+export const ui = reactive({ toasts: [], dialog: null, photo: null }); // photo: { urls, i }
 
 let seq = 0;
 export function toast(text, type = '') {
@@ -32,7 +32,9 @@ export function confirm(title, message = '', opts = {}) {
   });
 }
 
-/** 大图预览 */
-export function viewPhoto(url) {
-  if (url) ui.photo = url;
+/** 大图预览：传一组照片和点开的那张，可以左右翻（同一条记录里的照片） */
+export function viewPhoto(urls, i = 0) {
+  const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+  if (!list.length) return;
+  ui.photo = { urls: list, i: Math.min(Math.max(0, i), list.length - 1) };
 }

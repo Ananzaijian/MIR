@@ -41,7 +41,7 @@ export async function buildApp() {
       if (req.method !== 'GET' || req.url.startsWith('/api/') || req.url.startsWith('/photos/') || req.url.startsWith('/assets/')) {
         return reply.status(404).send({ error: '不存在' });
       }
-      return reply.type('text/html').send(fs.readFileSync(path.join(WEB_DIST, 'index.html')));
+      return reply.type('text/html').header('Cache-Control', 'no-cache').send(fs.readFileSync(path.join(WEB_DIST, 'index.html')));
     });
   }
   return app;

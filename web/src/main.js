@@ -56,4 +56,25 @@ setUnauthorizedHandler(() => {
   if (!cur.meta.public) router.replace({ path: '/login', query: { next: cur.fullPath } });
 });
 
+// 前端重新打包（或升级部署）后，旧页面里记着的是旧文件名，切页面时按需加载的文件已经不存在了，
+// 导航会悄悄失败，表现为点哪都没反应。遇到这种情况直接整页加载目标地址，拿到新版本。
+// 用 sessionStorage 记一下，避免文件真的缺失时反复刷新。
+const isChunkError = (e) => /dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(e?.message || '');
+function reloadTo(url) {
+  try {
+    if (sessionStorage.getItem('chunk-reload') === url) return false;
+    sessionStorage.setItem('chunk-reload', url);
+  } catch {}
+  location.assign(url);
+  return true;
+}
+router.onError((err, to) => {
+  if (isChunkError(err)) reloadTo(to?.fullPath || location.href);
+});
+router.isReady().then(() => {
+  try {
+    sessionStorage.removeItem('chunk-reload');
+  } catch {}
+});
+
 createApp(App).use(router).mount('#app');

@@ -407,7 +407,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
               <p v-if="m.history.length" class="dm-q num">{{ fmtQty(m.history[m.history.length - 1].qty) }}<small> {{ m.unit }}</small></p>
             </div>
             <div v-if="m.photos.length" class="dm-photos">
-              <img v-for="p in m.photos" :key="p.url" :src="p.thumb" alt="最新照片" loading="lazy" @click="viewPhoto(p.url)" />
+              <img v-for="(p, i) in m.photos" :key="p.url" :src="p.thumb" alt="最新照片" loading="lazy" @click="viewPhoto(m.photos.map((p) => p.url), i)" />
             </div>
             <template v-if="m.history.length">
               <div class="row dm-h">
