@@ -1,6 +1,7 @@
 <script setup>
 // 楼层俯视图：按网格坐标画货架、通道和障碍物。看板和布局预览共用。
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import { usePanZoom } from '@/board/panzoom.js';
 import { layoutBounds } from '@shared/layout.js';
 
 const props = defineProps({
@@ -8,13 +9,22 @@ const props = defineProps({
   obstacles: { type: Array, default: () => [] },
   interactive: { type: Boolean, default: false },
   active: { type: [Number, String], default: null },
+  zoomable: { type: Boolean, default: false }, // 滚轮缩放、拖动平移
 });
 const emit = defineEmits(['hover', 'leave', 'pick']);
 
 const C = 52; // 一格的边长
 const PAD = 26;
 const b = computed(() => layoutBounds(props.shelves, props.obstacles));
-const vb = computed(() => `${b.value.minX * C - PAD} ${b.value.minY * C - PAD} ${b.value.w * C + PAD * 2} ${b.value.h * C + PAD * 2}`);
+const box = computed(() => ({ x: b.value.minX * C - PAD, y: b.value.minY * C - PAD, w: b.value.w * C + PAD * 2, h: b.value.h * C + PAD * 2 }));
+const vb = computed(() => `${box.value.x} ${box.value.y} ${box.value.w} ${box.value.h}`);
+
+const svg = ref(null);
+const pz = usePanZoom(svg, () => box.value);
+// 格子在屏幕上太小时不写编号，放大后再显示
+const showCode = computed(() => (C / pz.unit.value) * pz.k.value >= 24);
+const on = (fn) => (ev) => props.zoomable && fn(ev);
+defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
 
 const FILL = { idle: 'var(--st-idle)', done: 'var(--st-done)', overdue: 'var(--st-overdue)', pending: 'var(--st-pending)', empty: 'var(--st-empty)' };
 const fill = (s) => FILL[s.status] || 'var(--st-idle)';
@@ -22,7 +32,22 @@ const dark = (s) => s.status === 'pending' || s.status === 'done';
 </script>
 
 <template>
-  <svg class="plan" :viewBox="vb" preserveAspectRatio="xMidYMid meet" role="img" aria-label="楼层俯视图">
+  <svg
+    ref="svg"
+    class="plan"
+    :class="{ grab: zoomable && pz.k.value > 1, grabbing: pz.dragging.value }"
+    :viewBox="vb"
+    preserveAspectRatio="xMidYMid meet"
+    role="img"
+    aria-label="楼层俯视图"
+    @wheel="on(pz.onWheel)($event)"
+    @pointerdown="on(pz.onPointerDown)($event)"
+    @pointermove="on(pz.onPointerMove)($event)"
+    @pointerup="pz.onPointerUp"
+    @pointerleave="pz.onPointerUp"
+    @click.capture="pz.onClickCapture"
+  >
+    <g :transform="pz.transform.value">
     <rect :x="b.minX * C - PAD + 2" :y="b.minY * C - PAD + 2" :width="b.w * C + PAD * 2 - 4" :height="b.h * C + PAD * 2 - 4" rx="16" fill="#fbfbfa" stroke="var(--line2)" stroke-width="1.5" />
 
     <g v-for="(o, i) in obstacles" :key="'o' + i">
@@ -54,7 +79,8 @@ const dark = (s) => s.status === 'pending' || s.status === 'done';
       <rect :x="s.gx * C + 3" :y="s.gy * C + 3" :width="C - 6" :height="C - 6" rx="7" :fill="fill(s)" />
       <!-- 朝向：取货面画一条深色边 -->
       <rect :x="s.gx * C + 9" :y="s.facing === 'N' ? s.gy * C + 3 : s.gy * C + C - 7" :width="C - 18" height="4" rx="2" fill="#171717" opacity=".22" />
-      <text :x="s.gx * C + C / 2" :y="s.gy * C + C / 2 + 4" text-anchor="middle" class="code" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.code }}</text>
+      <text v-if="showCode" :x="s.gx * C + C / 2" :y="s.gy * C + C / 2 + 4" text-anchor="middle" class="code" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.code }}</text>
+    </g>
     </g>
   </svg>
 </template>
@@ -64,6 +90,15 @@ const dark = (s) => s.status === 'pending' || s.status === 'done';
   width: 100%;
   height: 100%;
   display: block;
+  user-select: none;
+}
+.plan.grab {
+  cursor: grab;
+  touch-action: none;
+}
+.plan.grabbing,
+.plan.grabbing .shelf.on {
+  cursor: grabbing;
 }
 .lab {
   font-size: 11px;

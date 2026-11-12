@@ -54,6 +54,7 @@ const clock = ref(Date.now());
 const floorId = ref(null); // null = 总览
 const tip = ref(null); // { shelf, x, y }
 const drawer = ref(null); // { shelf, detail }
+const view = ref(null); // 当前的仓库视图（总览或俯视图），用来控制缩放
 
 async function get(url) {
   const res = await fetch(withQuery(url, { token }));
@@ -241,11 +242,16 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
         </div>
         <div class="stage-body">
           <p v-if="!data.floors.length" class="empty">还没有配置仓库布局</p>
-          <IsoView v-else-if="!floor" :floors="data.floors" @enter="(f) => { tip = null; floorId = f.id; }" @hover="onHover" @leave="tip = null" />
-          <FloorPlan v-else :shelves="floor.shelves" :obstacles="floor.obstacles" interactive :active="drawer?.shelf.id" @hover="onHover" @leave="tip = null" @pick="openShelf" />
+          <IsoView v-else-if="!floor" ref="view" :floors="data.floors" @enter="(f) => { tip = null; floorId = f.id; }" @hover="onHover" @leave="tip = null" />
+          <FloorPlan v-else ref="view" zoomable :shelves="floor.shelves" :obstacles="floor.obstacles" interactive :active="drawer?.shelf.id" @hover="onHover" @leave="tip = null" @pick="openShelf" />
+        </div>
+        <div v-if="data.floors.length" class="zoom">
+          <button class="btn sm" aria-label="缩小" :disabled="!view || view.k <= 1" @click="view.zoomBy(1 / 1.5)">−</button>
+          <button class="btn sm num" title="恢复原始大小" :disabled="!view || view.k <= 1" @click="view.reset()">{{ Math.round((view?.k || 1) * 100) }}%</button>
+          <button class="btn sm" aria-label="放大" @click="view.zoomBy(1.5)">＋</button>
         </div>
         <p class="stage-foot muted">
-          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某层楼进入俯视图 · 方块顶面是货架状态，侧面每一段是一个货架层' }}
+          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某层楼进入俯视图 · 方块顶面是货架状态，侧面每一段是一个货架层' }} · 滚轮缩放，放大后可拖动
         </p>
       </section>
 
@@ -467,6 +473,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
   gap: 12px;
 }
 .stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -500,6 +507,17 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
   flex: 1;
   min-height: 0;
   padding: 4px 16px;
+}
+.zoom {
+  position: absolute;
+  right: 16px;
+  bottom: 40px;
+  display: flex;
+  gap: 4px;
+}
+.zoom .btn {
+  min-width: 30px;
+  padding: 0 9px;
 }
 .stage-foot {
   font-size: 12px;

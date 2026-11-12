@@ -35,7 +35,8 @@ export async function buildApp() {
 
   // 前端产物 + SPA 回退
   if (fs.existsSync(WEB_DIST)) {
-    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/', wildcard: false });
+    // 用通配路由按需读文件：重新构建前端后不用重启服务
+    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/' });
     app.setNotFoundHandler((req, reply) => {
       if (req.method !== 'GET' || req.url.startsWith('/api/') || req.url.startsWith('/photos/') || req.url.startsWith('/assets/')) {
         return reply.status(404).send({ error: '不存在' });
