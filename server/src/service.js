@@ -171,6 +171,13 @@ function inspectionHead(ins, now) {
 }
 
 export function inspectionDetail(id, now = Date.now()) {
+  // 在函数里准备语句：模块加载时表可能还没建好
+  const prevStmt = db.prepare(
+    `SELECT ins.submitted_at AS at, u.name AS userName
+     FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
+     WHERE it.material_id = ? AND ins.id != ? AND ins.submitted_at <= ? AND ${VALID}
+     ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1`,
+  );
   const ins = db.prepare('SELECT ins.*, u.name AS user_name FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.id = ?').get(id);
   if (!ins) return null;
   const items = db
@@ -181,7 +188,11 @@ export function inspectionDetail(id, now = Date.now()) {
        WHERE it.inspection_id = ? ORDER BY it.id`,
     )
     .all(id)
-    .map((it) => ({ ...it, flagDup: !!it.flagDup, flagOffsite: !!it.flagOffsite, photos: itemPhotos(it.id) }));
+    .map((it) => {
+      // 上一次有效登记的时间和登记人（看“数量疑似照抄”时用）
+      const prev = prevStmt.get(it.materialId, id, ins.submitted_at);
+      return { ...it, flagDup: !!it.flagDup, flagOffsite: !!it.flagOffsite, prevAt: prev?.at ?? null, prevUser: prev?.userName ?? null, photos: itemPhotos(it.id) };
+    });
   return { ...inspectionHead(ins, now), items };
 }
 

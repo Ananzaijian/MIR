@@ -210,13 +210,17 @@ function reasonOf(p) {
         <div class="drawer-body">
           <p class="ink2" style="margin-bottom: 10px">{{ insp.row.copySame }} / {{ insp.row.count }} 条数量与该物料上次登记的值完全相同。</p>
           <table class="table">
-            <thead><tr><th>物料</th><th>库位</th><th class="r">本次</th><th class="r">上次</th><th>照片</th></tr></thead>
+            <thead><tr><th>物料</th><th>库位</th><th class="r">本次</th><th class="r">上次</th><th>上次时间</th><th>照片</th></tr></thead>
             <tbody>
               <tr v-for="it in insp.detail.items" :key="it.id">
                 <td>{{ it.name }}<br /><span class="muted small">{{ it.spec }}</span></td>
                 <td class="num">{{ it.location }}</td>
                 <td class="r num"><b>{{ fmtQty(it.qty) }}</b></td>
                 <td class="r num" :style="it.prevQty === it.qty ? 'background: var(--amber-soft)' : ''">{{ fmtQty(it.prevQty) }}</td>
+                <td style="white-space: nowrap">
+                  <template v-if="it.prevAt"><span class="num">{{ fmtTime(it.prevAt) }}</span><br /><span class="muted small">{{ it.prevUser }}</span></template>
+                  <span v-else class="muted">首次登记</span>
+                </td>
                 <td>
                   <div class="thumbs"><img v-for="p in it.photos.filter((p) => p.thumb)" :key="p.id" class="thumb" :src="p.thumb" alt="" @click="viewPhoto(p.url)" /></div>
                 </td>

@@ -1,12 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick, shallowRef } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import * as echarts from 'echarts/core';
 import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { withQuery, fmtAgo, fmtQty, fmtDelta, fmtTime, STATUS_TEXT } from '@/api';
-import { viewPhoto } from '@/ui';
+import { api, session, withQuery, fmtAgo, fmtQty, fmtDelta, fmtTime, STATUS_TEXT } from '@/api';
+import { viewPhoto, toast } from '@/ui';
 import IsoView from './IsoView.vue';
 import FloorPlan from '@/components/FloorPlan.vue';
 import Figure from '@/components/Figure.vue';
@@ -14,7 +14,39 @@ import Figure from '@/components/Figure.vue';
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
 const route = useRoute();
+const router = useRouter();
 const token = String(route.query.token || '');
+
+// 退出看板：登录过的回各自首页，没登录的去登录页
+function exit() {
+  router.push(session.user ? (session.user.role === 'admin' ? '/admin' : '/m') : '/login');
+}
+
+// 管理员（已登录）可以在货架抽屉里直接加物料
+const isAdmin = computed(() => session.user?.role === 'admin');
+const adding = ref(null); // { code, name, spec, unit, location, remark }
+const addError = ref('');
+const addBusy = ref(false);
+function startAdd() {
+  const levels = drawer.value.shelf.levels;
+  adding.value = { code: '', name: '', spec: '', unit: '', location: levels[0]?.code || '', remark: '' };
+  addError.value = '';
+}
+async function saveAdd() {
+  if (addBusy.value) return;
+  addBusy.value = true;
+  addError.value = '';
+  try {
+    await api.post('/api/admin/materials', adding.value);
+    toast(`已添加 ${adding.value.name}`);
+    adding.value = null;
+    await load();
+  } catch (e) {
+    addError.value = e.status === 401 || e.status === 403 ? '登录已失效，请重新登录管理员账号' : e.message;
+  } finally {
+    addBusy.value = false;
+  }
+}
 const data = ref(null);
 const error = ref('');
 const refreshedAt = ref(0);
@@ -97,7 +129,10 @@ function onHover(shelf, ev) {
 // ---- 货架抽屉 ----
 async function openShelf(shelf, silent = false) {
   tip.value = null;
-  if (!silent) drawer.value = { shelf, detail: null };
+  if (!silent) {
+    drawer.value = { shelf, detail: null };
+    adding.value = null;
+  }
   try {
     const detail = await get(`/api/board/shelf/${shelf.id}`);
     if (drawer.value?.shelf.id === shelf.id) {
@@ -187,6 +222,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
       <span class="date">{{ dateText }}</span>
       <span class="clock num">{{ clockText }}</span>
       <span class="refresh num"><i class="live"></i>{{ refreshText }} 刷新 · 每 60 秒</span>
+      <button class="btn sm" @click="exit">退出</button>
     </header>
 
     <div class="body">
@@ -304,9 +340,31 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
         <div class="drawer-head">
           <i class="dot" :class="drawer.shelf.status"></i>
           <h3>{{ floor?.name }}-{{ drawer.shelf.code }} <span class="muted small" style="font-weight: 400">{{ STATUS_TEXT[drawer.shelf.status] }}</span></h3>
+          <button v-if="isAdmin && !adding" class="btn sm" @click="startAdd">＋ 加物料</button>
           <button class="x" aria-label="关闭" @click="drawer = null">×</button>
         </div>
         <div class="drawer-body">
+          <form v-if="adding" class="add" @submit.prevent="saveAdd">
+            <p class="add-t">在 {{ floor?.name }}-{{ drawer.shelf.code }} 上添加物料</p>
+            <div class="add-grid">
+              <div class="field"><label for="a-code">编码</label><input id="a-code" v-model="adding.code" class="input" placeholder="如 M-0321" required /></div>
+              <div class="field"><label for="a-name">名称</label><input id="a-name" v-model="adding.name" class="input" required /></div>
+              <div class="field"><label for="a-spec">规格型号</label><input id="a-spec" v-model="adding.spec" class="input" /></div>
+              <div class="field"><label for="a-unit">单位</label><input id="a-unit" v-model="adding.unit" class="input" placeholder="个 / 盒 / 卷…" /></div>
+              <div class="field">
+                <label for="a-loc">货架层</label>
+                <select id="a-loc" v-model="adding.location" class="select" required>
+                  <option v-for="l in drawer.shelf.levels" :key="l.code" :value="l.code">第 {{ l.level }} 层（{{ l.code }}）</option>
+                </select>
+              </div>
+              <div class="field"><label for="a-remark">备注</label><input id="a-remark" v-model="adding.remark" class="input" /></div>
+            </div>
+            <p v-if="addError" class="small" style="color: var(--red); margin-bottom: 8px" role="alert">{{ addError }}</p>
+            <div class="row" style="justify-content: flex-end">
+              <button type="button" class="btn sm" @click="adding = null">取消</button>
+              <button class="btn sm primary" :disabled="addBusy">{{ addBusy ? '保存中…' : '保存' }}</button>
+            </div>
+          </form>
           <p v-if="drawer.error" style="color: var(--red)">{{ drawer.error }}</p>
           <p v-else-if="!drawer.detail" class="empty">加载中…</p>
           <p v-else-if="!drawer.detail.materials.length" class="empty">这个货架上还没有物料</p>
@@ -602,6 +660,28 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
   margin-top: -2px;
 }
 
+.add {
+  background: var(--fill);
+  border-radius: 12px;
+  padding: 14px 14px 12px;
+  margin-bottom: 16px;
+}
+.add-t {
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 10px;
+}
+.add .input,
+.add .select {
+  background: #fff;
+}
+.add .field {
+  margin-bottom: 10px;
+}
 .dm {
   padding: 14px 0;
   border-bottom: 1px solid var(--line);
