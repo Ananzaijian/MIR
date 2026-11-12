@@ -2,6 +2,7 @@
 import { ref, reactive, onMounted, watch } from 'vue';
 import { api } from '@/api';
 import { toast, toastErr, confirm } from '@/ui';
+import Pager from '@/components/Pager.vue';
 
 const f = reactive({ q: '', unplaced: false });
 const page = ref(1);
@@ -132,12 +133,7 @@ const dl = (url, name) => api.download(url, { q: f.q.trim(), unplaced: f.unplace
         <p v-if="!data" class="empty">加载中…</p>
         <p v-else-if="!data.rows.length" class="empty">{{ f.q || f.unplaced ? '没有符合条件的物料' : '还没有物料。可以先下载模板，填好后用 Excel 导入' }}</p>
       </div>
-      <div v-if="data" class="pager">
-        <span>共 {{ data.total }} 种</span>
-        <button class="btn sm" :disabled="page <= 1" @click="page--">上一页</button>
-        <span class="num">{{ page }} / {{ Math.max(1, Math.ceil(data.total / size)) }}</span>
-        <button class="btn sm" :disabled="page * size >= data.total" @click="page++">下一页</button>
-      </div>
+      <Pager v-if="data" v-model:page="page" :size="size" :total="data.total" unit="种" />
     </div>
 
     <Transition name="fade"><div v-if="form" class="mask" @click="form = null"></div></Transition>

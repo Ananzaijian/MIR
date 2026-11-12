@@ -2,10 +2,11 @@
 import { ref, reactive, onMounted, watch } from 'vue';
 import { api, fmtTime, fmtQty, fmtDelta, fmtDate, REVIEW_TEXT, REVIEW_TAG } from '@/api';
 import { toastErr, viewPhoto } from '@/ui';
+import Pager from '@/components/Pager.vue';
 
 const f = reactive({ from: fmtDate(Date.now() - 6 * 86400000), to: fmtDate(Date.now()), userId: '', q: '', flag: false });
 const page = ref(1);
-const size = 30;
+const size = ref(Number(localStorage.getItem('mir_details_size')) || 30);
 const data = ref(null);
 const users = ref([]);
 const busy = ref(false);
@@ -14,7 +15,7 @@ const params = () => ({ from: f.from, to: f.to, userId: f.userId, q: f.q.trim(),
 
 async function load() {
   try {
-    data.value = await api.get('/api/admin/reports/details', { ...params(), page: page.value, size });
+    data.value = await api.get('/api/admin/reports/details', { ...params(), page: page.value, size: size.value });
   } catch (e) {
     toastErr(e);
   }
@@ -34,6 +35,11 @@ watch(f, () => {
   }, 250);
 });
 watch(page, load);
+watch(size, (v) => {
+  localStorage.setItem('mir_details_size', v);
+  if (page.value === 1) load();
+  else page.value = 1;
+});
 
 async function exportXlsx() {
   busy.value = true;
@@ -117,12 +123,7 @@ function quick(days) {
         <p v-if="data && !data.rows.length" class="empty">这个条件下没有记录，换个日期试试</p>
         <p v-if="!data" class="empty">加载中…</p>
       </div>
-      <div v-if="data" class="pager">
-        <span>共 {{ data.total }} 条</span>
-        <button class="btn sm" :disabled="page <= 1" @click="page--">上一页</button>
-        <span class="num">{{ page }} / {{ Math.max(1, Math.ceil(data.total / size)) }}</span>
-        <button class="btn sm" :disabled="page * size >= data.total" @click="page++">下一页</button>
-      </div>
+      <Pager v-if="data" v-model:page="page" v-model:size="size" :total="data.total" :sizes="[30, 50, 100]" />
     </div>
   </div>
 </template>

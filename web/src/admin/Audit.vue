@@ -2,6 +2,7 @@
 import { ref, onMounted, watch } from 'vue';
 import { api, fmtTime } from '@/api';
 import { toastErr } from '@/ui';
+import Pager from '@/components/Pager.vue';
 
 const page = ref(1);
 const data = ref(null);
@@ -61,12 +62,7 @@ const pretty = (s) => {
         <p v-if="!data" class="empty">加载中…</p>
         <p v-else-if="!data.rows.length" class="empty">还没有操作记录</p>
       </div>
-      <div v-if="data" class="pager">
-        <span>共 {{ data.total }} 条</span>
-        <button class="btn sm" :disabled="page <= 1" @click="page--">上一页</button>
-        <span class="num">{{ page }} / {{ Math.max(1, Math.ceil(data.total / 50)) }}</span>
-        <button class="btn sm" :disabled="page * 50 >= data.total" @click="page++">下一页</button>
-      </div>
+      <Pager v-if="data" v-model:page="page" :size="50" :total="data.total" />
     </div>
   </div>
 </template>

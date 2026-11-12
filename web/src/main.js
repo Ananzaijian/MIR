@@ -19,11 +19,11 @@ const routes = [
     component: () => import('./admin/AdminLayout.vue'),
     meta: { admin: true },
     children: [
-      { path: '', redirect: '/admin/review' },
-      { path: 'review', component: () => import('./admin/Review.vue'), meta: { title: '审核' } },
+      { path: '', redirect: '/admin/details' },
       { path: 'details', component: () => import('./admin/Details.vue'), meta: { title: '巡检明细' } },
       { path: 'current', component: () => import('./admin/Current.vue'), meta: { title: '当前数量' } },
       { path: 'stats', component: () => import('./admin/UserStats.vue'), meta: { title: '人员统计' } },
+      { path: 'review', component: () => import('./admin/Review.vue'), meta: { title: '审核' } },
       { path: 'materials', component: () => import('./admin/Materials.vue'), meta: { title: '物料' } },
       { path: 'layout', component: () => import('./admin/LayoutEdit.vue'), meta: { title: '仓库布局' } },
       { path: 'users', component: () => import('./admin/Users.vue'), meta: { title: '人员' } },
