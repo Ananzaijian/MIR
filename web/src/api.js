@@ -1,0 +1,128 @@
+import { reactive } from 'vue';
+
+export const session = reactive({
+  token: localStorage.getItem('mir_token') || '',
+  user: JSON.parse(localStorage.getItem('mir_user') || 'null'),
+});
+
+export function setSession(token, user) {
+  session.token = token || '';
+  session.user = user || null;
+  if (token) {
+    localStorage.setItem('mir_token', token);
+    localStorage.setItem('mir_user', JSON.stringify(user));
+  } else {
+    localStorage.removeItem('mir_token');
+    localStorage.removeItem('mir_user');
+  }
+}
+
+let onUnauthorized = () => {};
+export const setUnauthorizedHandler = (fn) => (onUnauthorized = fn);
+
+async function request(method, url, body, opts = {}) {
+  const headers = {};
+  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  let payload;
+  if (body instanceof FormData) payload = body;
+  else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(url, { method, headers, body: payload });
+  } catch {
+    throw new Error('连不上服务器，请检查网络');
+  }
+  if (res.status === 401 && !opts.noRedirect) {
+    setSession('', null);
+    onUnauthorized();
+  }
+  if (!res.ok) {
+    let msg = `请求失败（${res.status}）`;
+    try {
+      msg = (await res.json()).error || msg;
+    } catch {}
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  if (opts.blob) return res.blob();
+  return res.json();
+}
+
+export const api = {
+  get: (url, params) => request('GET', withQuery(url, params)),
+  post: (url, body, opts) => request('POST', url, body ?? {}, opts),
+  put: (url, body) => request('PUT', url, body ?? {}),
+  del: (url) => request('DELETE', url),
+  upload: (url, file, name = 'photo.jpg') => {
+    const fd = new FormData();
+    fd.append('file', file, file.name || name);
+    return request('POST', url, fd);
+  },
+  /** 带登录态下载文件（Excel 导出） */
+  async download(url, params, filename) {
+    const blob = await request('GET', withQuery(url, params), undefined, { blob: true });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  },
+};
+
+export function withQuery(url, params) {
+  if (!params) return url;
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, v);
+  const s = q.toString();
+  return s ? `${url}?${s}` : url;
+}
+
+// ---------- 格式化 ----------
+const p2 = (n) => String(n).padStart(2, '0');
+export function fmtDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+}
+export function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+export function fmtClock(ts) {
+  const d = new Date(ts);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+/** “今天 10:21” “昨天 16:05” “3 天前” “11 月 2 日” */
+export function fmtAgo(ts) {
+  if (!ts) return '从未巡检';
+  const day = (t) => new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
+  const days = Math.round((day(Date.now()) - day(ts)) / 86400000);
+  if (days <= 0) return `今天 ${fmtClock(ts)}`;
+  if (days === 1) return `昨天 ${fmtClock(ts)}`;
+  if (days < 30) return `${days} 天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+/** “11 月 2 日” */
+export function fmtCnDate(ts) {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+export function fmtQty(n) {
+  if (n == null) return '—';
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+}
+export function fmtDelta(n) {
+  if (n == null) return '—';
+  if (n === 0) return '0';
+  return (n > 0 ? '+' : '−') + fmtQty(Math.abs(n));
+}
+
+export const REVIEW_TEXT = { normal: '正常', suspect: '待审核', rejected: '已驳回', approved: '已通过' };
+export const REVIEW_TAG = { normal: '', suspect: 'amber', rejected: 'red', approved: 'green' };
+export const STATUS_TEXT = { done: '今日已巡检', idle: '今日未巡检', overdue: '超期未巡检', pending: '有待审核记录', empty: '未放物料' };

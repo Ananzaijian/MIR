@@ -1,0 +1,126 @@
+// 登录，以及巡检员使用的接口。
+import crypto from 'node:crypto';
+import { db, verifyPassword, bad, HttpError, dayStart } from '../db.js';
+import { processPhoto, deletePhoto } from '../photos.js';
+import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, MATERIAL_COLS, MATERIAL_FROM, VALID } from '../service.js';
+import { locationTree } from '../warehouse.js';
+
+export function userFromRequest(req) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7) : null;
+  if (!token) return null;
+  return (
+    db
+      .prepare(`SELECT u.id, u.username, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.enabled = 1`)
+      .get(token) || null
+  );
+}
+
+export async function needUser(req) {
+  req.user = userFromRequest(req);
+  if (!req.user) throw new HttpError(401, '请先登录');
+}
+
+export async function needAdmin(req) {
+  await needUser(req);
+  if (req.user.role !== 'admin') throw new HttpError(403, '需要管理员权限');
+}
+
+const attempts = new Map(); // 简单的登录限速：同一账号 5 分钟内最多错 8 次
+
+export default async function api(app) {
+  app.post('/login', async (req) => {
+    const { username, password } = req.body || {};
+    const key = String(username || '').trim().toLowerCase();
+    const a = attempts.get(key);
+    if (a && a.n >= 8 && Date.now() - a.at < 300000) throw new HttpError(429, '尝试次数过多，请 5 分钟后再试');
+    const u = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(key);
+    if (!u || !verifyPassword(password ?? '', u.password_hash)) {
+      attempts.set(key, { n: a && Date.now() - a.at < 300000 ? a.n + 1 : 1, at: Date.now() });
+      throw bad('账号或密码不对');
+    }
+    if (!u.enabled) throw bad('账号已停用，请联系管理员');
+    attempts.delete(key);
+    const token = crypto.randomBytes(24).toString('hex');
+    db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, u.id, Date.now());
+    return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role } };
+  });
+
+  app.register(async (r) => {
+    r.addHook('preHandler', needUser);
+
+    r.get('/me', async (req) => req.user);
+
+    r.post('/logout', async (req) => {
+      db.prepare('DELETE FROM sessions WHERE token = ?').run(req.headers.authorization.slice(7));
+      return { ok: true };
+    });
+
+    // 楼层 → 货架 → 层
+    r.get('/tree', async () => locationTree());
+
+    // 物料搜索 / 按货架层列出；附带上次数量和今天自己是否已登记
+    r.get('/materials', async (req) => {
+      const { q = '', levelId } = req.query;
+      const where = ['m.deleted = 0'];
+      const args = [];
+      if (levelId) {
+        where.push('m.shelf_level_id = ?');
+        args.push(Number(levelId));
+      }
+      const kw = String(q).trim();
+      if (kw) {
+        where.push(`(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ?)`);
+        const like = `%${kw.replace(/[%_]/g, '')}%`;
+        args.push(like, like, like, like);
+      }
+      if (!levelId && !kw) return [];
+      return db
+        .prepare(
+          `SELECT ${MATERIAL_COLS},
+            (SELECT it.qty FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+             WHERE it.material_id = m.id AND ${VALID} ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1) AS lastQty,
+            (SELECT MAX(ins.submitted_at) FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+             WHERE it.material_id = m.id AND ${VALID} AND ins.submitted_at >= ?) AS todayAt
+           FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`,
+        )
+        .all(dayStart(), ...args);
+    });
+
+    // 上传一张照片：当场处理并返回查重结果
+    r.post('/photos', async (req) => {
+      const m = db.prepare('SELECT id, name FROM materials WHERE id = ? AND deleted = 0').get(Number(req.query.materialId));
+      if (!m) throw bad('物料不存在');
+      const file = await req.file();
+      if (!file) throw bad('没有收到照片');
+      const buf = await file.toBuffer();
+      return processPhoto(buf, { user: req.user, material: m });
+    });
+
+    // 重拍：删除还没提交的草稿照片
+    r.delete('/photos/:id', async (req) => {
+      const p = db.prepare('SELECT * FROM photos WHERE id = ?').get(Number(req.params.id));
+      if (!p || p.user_id !== req.user.id) throw new HttpError(404, '照片不存在');
+      if (p.item_id) {
+        const ins = db.prepare(`SELECT ins.status FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE it.id = ?`).get(p.item_id);
+        if (!ins || ins.status !== 'withdrawn') throw bad('已提交的照片不能删除');
+        return { ok: true }; // 撤回的巡检重新提交时会统一清理
+      }
+      deletePhoto(p.id);
+      return { ok: true };
+    });
+
+    r.post('/inspections', async (req) => submitInspection(req.user, req.body));
+    r.get('/inspections/mine', async (req) => myInspections(req.user.id));
+    r.get('/inspections/:id', async (req) => {
+      const d = inspectionDetail(Number(req.params.id));
+      if (!d || (d.userId !== req.user.id && req.user.role !== 'admin')) throw new HttpError(404, '巡检不存在');
+      return d;
+    });
+    r.post('/inspections/:id/withdraw', async (req) => {
+      withdrawInspection(req.user, Number(req.params.id));
+      return inspectionDetail(Number(req.params.id));
+    });
+    r.post('/items/:id/resubmit', async (req) => resubmitItem(req.user, Number(req.params.id), req.body));
+  });
+}

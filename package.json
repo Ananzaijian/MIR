@@ -1,0 +1,19 @@
+{
+  "name": "mir",
+  "private": true,
+  "version": "1.0.0",
+  "description": "物料巡检系统",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "start": "node server/src/index.js",
+    "build": "npm -w web run build",
+    "dev:server": "node --watch server/src/index.js",
+    "dev:web": "npm -w web run dev",
+    "seed": "node server/src/seed.js",
+    "test": "node --test server/test/"
+  },
+  "type": "module"
+}

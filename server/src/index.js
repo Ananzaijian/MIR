@@ -1,0 +1,71 @@
+import Fastify from 'fastify';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execSync } from 'node:child_process';
+import { ROOT, PHOTO_DIR, migrate, getSettings } from './db.js';
+import { cleanOrphans } from './photos.js';
+import api from './routes/api.js';
+import admin from './routes/admin.js';
+import board from './routes/board.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const WEB_DIST = path.join(ROOT, 'web', 'dist');
+
+export async function buildApp() {
+  migrate();
+  const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 2 * 1024 * 1024 });
+  await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
+
+  app.setErrorHandler((err, req, reply) => {
+    const status = err.statusCode || 500;
+    if (status >= 500) req.log.error(err);
+    const message = err.code === 'FST_REQ_FILE_TOO_LARGE' ? '照片太大了（上限 25MB）' : status >= 500 ? '服务器出错了，请稍后再试' : err.message;
+    reply.status(status).send({ error: message });
+  });
+
+  await app.register(api, { prefix: '/api' });
+  await app.register(admin, { prefix: '/api/admin' });
+  await app.register(board, { prefix: '/api/board' });
+
+  // 照片：文件名带随机串，局域网内直接访问
+  await app.register(fastifyStatic, { root: PHOTO_DIR, prefix: '/photos/', maxAge: '30d', immutable: true, decorateReply: false });
+
+  // 前端产物 + SPA 回退
+  if (fs.existsSync(WEB_DIST)) {
+    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/', wildcard: false });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method !== 'GET' || req.url.startsWith('/api/') || req.url.startsWith('/photos/') || req.url.startsWith('/assets/')) {
+        return reply.status(404).send({ error: '不存在' });
+      }
+      return reply.type('text/html').send(fs.readFileSync(path.join(WEB_DIST, 'index.html')));
+    });
+  }
+  return app;
+}
+
+function lanAddresses() {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((i) => i && i.family === 'IPv4' && !i.internal)
+    .map((i) => i.address);
+}
+
+if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('index.js')) {
+  if (!fs.existsSync(WEB_DIST) && !process.env.MIR_NO_BUILD) {
+    console.log('首次启动，正在构建前端……');
+    execSync('npm run build', { cwd: ROOT, stdio: 'inherit' });
+  }
+  const app = await buildApp();
+  cleanOrphans();
+  await app.listen({ port: PORT, host: '0.0.0.0' });
+  const token = getSettings().board_token;
+  const hosts = lanAddresses();
+  console.log('\n物料巡检系统已启动\n');
+  console.log(`  本机        http://localhost:${PORT}`);
+  for (const h of hosts) console.log(`  局域网      http://${h}:${PORT}      ← 手机连同一个 Wi-Fi 后访问`);
+  console.log(`\n  手机巡检端  /m      管理后台  /admin`);
+  console.log(`  看板        http://${hosts[0] || 'localhost'}:${PORT}/board?token=${token}\n`);
+}

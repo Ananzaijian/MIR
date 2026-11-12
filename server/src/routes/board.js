@@ -1,0 +1,162 @@
+// 看板接口：只读 token 访问，不暴露任何审核操作。
+import crypto from 'node:crypto';
+import { db, getSettings, HttpError, dayStart, fmtDate } from '../db.js';
+import { currentRows, VALID } from '../service.js';
+import { materialStatus, worstStatus } from '../../../shared/rules.js';
+import { normalizeLayout } from '../../../shared/layout.js';
+
+function checkToken(req) {
+  const want = Buffer.from(getSettings().board_token);
+  const got = Buffer.from(String(req.query.token || ''));
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) throw new HttpError(403, '看板链接无效或已失效，请向管理员索取新链接');
+}
+
+/** 货架状态聚合：货架取各层所有物料里最严重的状态 */
+export function boardData(now = Date.now()) {
+  const s = getSettings();
+  const today = dayStart(now);
+  const rows = currentRows();
+  const byLevel = Map.groupBy(
+    rows.filter((r) => r.levelId),
+    (r) => r.levelId,
+  );
+  const levels = Map.groupBy(db.prepare('SELECT id, shelf_id, level, code FROM shelf_levels ORDER BY level').all(), (l) => l.shelf_id);
+  const shelves = Map.groupBy(db.prepare('SELECT id, floor_id, code, gx, gy, facing FROM shelves ORDER BY row, idx').all(), (x) => x.floor_id);
+
+  const floors = db
+    .prepare('SELECT * FROM floors ORDER BY sort, name')
+    .all()
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      obstacles: normalizeLayout(JSON.parse(f.layout)).obstacles,
+      shelves: (shelves.get(f.id) || []).map((sh) => {
+        const lv = (levels.get(sh.id) || []).map((l) => {
+          const materials = (byLevel.get(l.id) || []).map((m) => ({
+            id: m.id,
+            code: m.code,
+            name: m.name,
+            spec: m.spec,
+            unit: m.unit,
+            qty: m.qty,
+            delta: m.delta,
+            lastAt: m.lastAt,
+            lastUser: m.lastUser,
+            status: materialStatus(m, now, s.overdue_days),
+          }));
+          return { level: l.level, code: l.code, status: worstStatus(materials.map((m) => m.status)), materials };
+        });
+        return { id: sh.id, code: sh.code, gx: sh.gx, gy: sh.gy, facing: sh.facing, status: worstStatus(lv.map((l) => l.status)), levels: lv };
+      }),
+    }));
+
+  // 1. 今日进度
+  const inspectors = db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'inspector' AND enabled = 1`).get().n;
+  const activeToday = db
+    .prepare(`SELECT COUNT(DISTINCT ins.user_id) AS n FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.status = 'submitted' AND ins.submitted_at >= ? AND u.role = 'inspector'`)
+    .get(today).n;
+  const doneToday = rows.filter((r) => r.lastAt && r.lastAt >= today).length;
+
+  // 2. 物料覆盖：近 N 天无人巡检
+  const cutoff = today - (s.overdue_days - 1) * 86400000;
+  const uncovered = rows
+    .filter((r) => !r.lastAt || r.lastAt < cutoff)
+    .sort((a, b) => (a.lastAt || 0) - (b.lastAt || 0));
+
+  // 3. 近 30 天每日巡检量
+  const start = today - 29 * 86400000;
+  const perDay = new Map(
+    db
+      .prepare(
+        `SELECT strftime('%Y-%m-%d', ins.submitted_at / 1000, 'unixepoch', 'localtime') AS d, COUNT(*) AS n, COUNT(DISTINCT ins.user_id) AS u
+         FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND ins.submitted_at >= ? GROUP BY d`,
+      )
+      .all(start)
+      .map((r) => [r.d, r]),
+  );
+  const trend = [];
+  for (let i = 0; i < 30; i++) {
+    const d = new Date(start);
+    d.setDate(d.getDate() + i);
+    const key = fmtDate(d.getTime());
+    trend.push({ date: key, items: perDay.get(key)?.n || 0, users: perDay.get(key)?.u || 0 });
+  }
+
+  // 4. 待审核
+  const pendCount = db
+    .prepare(
+      `SELECT COALESCE(SUM(it.flag_dup), 0) AS dup, COALESCE(SUM(it.flag_offsite), 0) AS offsite, COUNT(*) AS total
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND it.review_status = 'suspect'`,
+    )
+    .get();
+  const copyPending = db.prepare(`SELECT COUNT(*) AS n FROM inspections WHERE status = 'submitted' AND copy_flag = 1 AND copy_review = 'pending'`).get().n;
+  const latest = db
+    .prepare(
+      `SELECT m.name, sl.code AS location, u.name AS userName, ins.submitted_at AS at, it.flag_dup AS dup, it.flag_offsite AS offsite
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
+       JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
+       WHERE ins.status = 'submitted' AND it.review_status = 'suspect' ORDER BY ins.submitted_at DESC LIMIT 5`,
+    )
+    .all()
+    .map((r) => ({ ...r, dup: !!r.dup, offsite: !!r.offsite }));
+
+  // 5. 数量变化最大的物料（近 7 天内登记的最新一次变化）
+  const top = rows
+    .filter((r) => r.delta && r.lastAt >= today - 6 * 86400000)
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+    .slice(0, 6)
+    .map((r) => ({ id: r.id, name: r.name, location: r.location, unit: r.unit, qty: r.qty, prevQty: r.prevQty, delta: r.delta, lastAt: r.lastAt }));
+
+  return {
+    title: s.board_title,
+    now,
+    overdueDays: s.overdue_days,
+    floors,
+    stats: {
+      today: { inspectors, activeInspectors: activeToday, materials: rows.length, doneMaterials: doneToday },
+      uncovered: {
+        count: uncovered.length,
+        total: rows.length,
+        list: uncovered.slice(0, 8).map((r) => ({ id: r.id, name: r.name, location: r.location, lastAt: r.lastAt })),
+      },
+      trend,
+      pending: { dup: pendCount.dup, offsite: pendCount.offsite, copy: copyPending, total: pendCount.total + copyPending, latest },
+      top,
+    },
+  };
+}
+
+/** 货架抽屉：各层物料的最新照片和近期数量变化 */
+export function shelfDetail(shelfId) {
+  const sh = db.prepare('SELECT s.id, s.code, f.name AS floor FROM shelves s JOIN floors f ON f.id = s.floor_id WHERE s.id = ?').get(shelfId);
+  if (!sh) throw new HttpError(404, '货架不存在');
+  const mats = db
+    .prepare(
+      `SELECT m.id, m.code, m.name, m.spec, m.unit, sl.level, sl.code AS location
+       FROM materials m JOIN shelf_levels sl ON sl.id = m.shelf_level_id WHERE sl.shelf_id = ? AND m.deleted = 0 ORDER BY sl.level, m.code`,
+    )
+    .all(shelfId);
+  const hist = db.prepare(
+    `SELECT it.id, it.qty, ins.submitted_at AS at, u.name AS userName
+     FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
+     WHERE it.material_id = ? AND ${VALID} ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 10`,
+  );
+  const photos = db.prepare(`SELECT thumb, file FROM photos WHERE item_id = ? AND replaced = 0 AND purged = 0 ORDER BY id LIMIT 3`);
+  return {
+    ...sh,
+    materials: mats.map((m) => {
+      const history = hist.all(m.id);
+      return {
+        ...m,
+        history: history.map(({ qty, at, userName }) => ({ qty, at, userName })).reverse(),
+        photos: history.length ? photos.all(history[0].id).map((p) => ({ thumb: `/photos/${p.thumb}`, url: `/photos/${p.file}` })) : [],
+      };
+    }),
+  };
+}
+
+export default async function board(app) {
+  app.addHook('preHandler', async (req) => checkToken(req));
+  app.get('/', async () => boardData());
+  app.get('/shelf/:id', async (req) => shelfDetail(Number(req.params.id)));
+}
