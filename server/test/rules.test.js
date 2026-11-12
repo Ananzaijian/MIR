@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { materialStatus, shelfStatus, worstStatus, isCovered } from '../../shared/rules.js';
+import { materialStatus, shelfStatus, worstStatus } from '../../shared/rules.js';
 import { parseLocation, computeShelves, normalizeLayout, locationCode } from '../../shared/layout.js';
 
 // ---------- 库位解析 ----------
@@ -63,10 +63,4 @@ test('货架状态取最严重的', () => {
   assert.equal(shelfStatus([done, idle, overdue], now), 'overdue');
   assert.equal(shelfStatus([done, idle, overdue, rejected], now), 'rejected');
   assert.equal(worstStatus(['empty', 'done']), 'done');
-});
-
-test('自动结案的判定：之后有更晚的有效记录才算覆盖', () => {
-  assert.equal(isCovered(1000, []), false);
-  assert.equal(isCovered(1000, [500, 1000]), false); // 更早的、同一时刻的都不算
-  assert.equal(isCovered(1000, [500, 1001]), true);
 });

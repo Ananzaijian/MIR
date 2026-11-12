@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { NavBar, showConfirmDialog, showToast, showImagePreview, showDialog } from 'vant';
 import { api, fmtAgo, fmtQty, REJECT_TEXT, REJECT_TAG } from '@/api';
 import { draft, startDraft, reloadDraft } from './draft';
-import ItemForm from './ItemForm.vue';
+import ResubmitForm from './ResubmitForm.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -67,19 +67,8 @@ async function reedit() {
   router.push('/m/inspect');
 }
 
-async function onFix({ qty, photos }) {
-  try {
-    await api.post(`/api/items/${fixing.value.id}/resubmit`, { qty, photoIds: photos.map((p) => p.id) });
-  } catch (e) {
-    await showDialog({ title: '重交失败', message: e.message }).catch(() => {});
-    if (e.status === 400) {
-      fixing.value = null;
-      load();
-    }
-    return;
-  }
+function onFixed() {
   fixing.value = null;
-  showToast('已重新提交');
   load();
 }
 
@@ -89,15 +78,7 @@ function preview(it, i) {
 </script>
 
 <template>
-  <ItemForm
-    v-if="fixing"
-    title="重新清点"
-    :material="{ id: fixing.materialId, code: fixing.code, name: fixing.name, spec: fixing.spec, unit: fixing.unit, location: fixing.location }"
-    :note="`驳回原因：${fixing.rejectReason || '未填写'}\n请到现场重新清点、重新拍照。`"
-    save-text="重新提交"
-    @save="onFix"
-    @cancel="fixing = null"
-  />
+  <ResubmitForm v-if="fixing" :item="fixing" @done="onFixed" @cancel="fixing = null" />
   <div v-else class="m-page">
     <NavBar title="巡检记录" left-text="返回" @click-left="router.replace('/m')" />
     <div class="m-pad">

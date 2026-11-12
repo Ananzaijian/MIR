@@ -174,3 +174,49 @@ test('库位状态聚合：货架层取最严重的，被驳回的记录不算�
   // 王五看不到张三的红色；m2 今天那条被驳回了不算，最近有效的是好多天前的 → 超期
   assert.equal(svc.locationStatus(wang.id, now).byMaterial.get(m2).status, 'overdue');
 });
+
+// 新建一个物料，放在空着的 1F-A02-2
+const newMat = (code) =>
+  Number(
+    db
+      .prepare('INSERT INTO materials (code, name, shelf_level_id, created_at) VALUES (?,?,?,?)')
+      .run(code, `物料${code}`, db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get('1F-A02-2').id, T0).lastInsertRowid,
+  );
+
+test('撤回覆盖记录：被它覆盖的驳回记录恢复为待重交；重新提交后再次结案', () => {
+  const m = newMat('T4');
+  const at = Date.now();
+  const a = submit(zhang, at, [m, 10]);
+  const id = itemOf(a.id, m).id;
+  svc.rejectItems(admin, [id], '照片不清楚', at + 1);
+  const b = submit(wang, at + 2, [m, 11]); // 王五巡检，张三那条自动结案
+  assert.equal(item(id).status, 'covered');
+
+  svc.withdrawInspection(wang, b.id, at + 3); // 王五又撤回了
+  assert.equal(item(id).status, 'rejected');
+  assert.equal(item(id).closed_at, null);
+  assert.equal(current(m).rejected, 1);
+  assert.equal(current(m).qty, null); // 两条都无效
+
+  const c = svc.submitInspection(wang, { replaceId: b.id, items: [{ materialId: m, qty: 12, photoIds: [photo(wang)] }] }, at + 4);
+  assert.equal(c.covered, 1);
+  assert.equal(item(id).status, 'covered');
+});
+
+test('驳回已删除物料的记录：当场结案，不会卡在待重交', () => {
+  const m = newMat('T5');
+  const a = submit(zhang, Date.now(), [m, 3]);
+  db.prepare('UPDATE materials SET deleted = 1, shelf_level_id = NULL WHERE id = ?').run(m);
+  const r = svc.rejectItems(admin, [itemOf(a.id, m).id], '数量不对');
+  assert.deepEqual(r, { rejected: 1, skipped: 0, covered: 1 });
+  assert.equal(itemOf(a.id, m).status, 'covered');
+  assert.ok(!svc.myRejections(zhang.id).pending.some((x) => x.materialId === m));
+});
+
+test('只算指定物料的状态，结果和全量一致', () => {
+  const all = svc.locationStatus(zhang.id).byMaterial;
+  const some = svc.locationStatus(zhang.id, Date.now(), [m1, m2]).byMaterial;
+  assert.deepEqual([...some.keys()].sort(), [m1, m2].sort());
+  for (const id of [m1, m2]) assert.deepEqual(some.get(id), all.get(id));
+  assert.equal(svc.locationStatus(zhang.id, Date.now(), []).byMaterial.size, 0);
+});

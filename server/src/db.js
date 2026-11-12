@@ -117,6 +117,8 @@ const MIGRATIONS = [
   ALTER TABLE photos DROP COLUMN offsite;
   DELETE FROM settings WHERE key IN ('phash_threshold', 'offsite_minutes', 'copy_ratio', 'copy_min_items');
   `,
+  // 3：按“重交后的新记录”反查原记录要用到
+  `CREATE INDEX idx_items_resubmit ON inspection_items(resubmit_item_id);`,
 ];
 
 export function migrate() {

@@ -5,7 +5,7 @@ import { db, audit, bad, HttpError, hashPassword, getSettings, setSetting, DEFAU
 import { needAdmin } from './api.js';
 import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView } from '../warehouse.js';
 import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, rejectItems, unrejectItem } from '../service.js';
-import { ITEM_STATUS_TEXT } from '../../../shared/rules.js';
+import { ITEM_STATUS_TEXT, REJECT_TEXT } from '../../../shared/rules.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 
 // ---------- Excel ----------
@@ -360,7 +360,7 @@ export default async function admin(app) {
             ...r,
             rejTime: fmtTime(r.rejectedAt),
             time: fmtTime(r.submittedAt),
-            state: { rejected: '待重交', resubmitted: '已重交', covered: '已由他人覆盖' }[r.status],
+            state: REJECT_TEXT[r.status],
             nextTime: n ? fmtTime(n.at) : '',
             nextUser: n?.userName || '',
             nextQty: n?.qty ?? null,
@@ -408,8 +408,13 @@ export default async function admin(app) {
     else if (q.status === 'rejected') where.push(`it.status != 'normal'`);
     const base = `FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
       JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id WHERE ${where.join(' AND ')}`;
+    // 上次数量现算：取这条之前最近的一条有效记录，前一条事后被驳回也不会算进来（it.prev_qty 只是提交当时的快照）
     const cols = `it.id, it.inspection_id AS inspectionId, ins.submitted_at AS submittedAt, u.name AS userName, m.code, m.name, m.spec, m.unit,
-      sl.code AS location, it.qty, it.prev_qty AS prevQty, it.status, it.reject_reason AS rejectReason, it.rejected_at AS rejectedAt,
+      sl.code AS location, it.qty, it.status, it.reject_reason AS rejectReason, it.rejected_at AS rejectedAt,
+      (SELECT p.qty FROM inspection_items p JOIN inspections pi ON pi.id = p.inspection_id
+       WHERE p.material_id = it.material_id AND pi.status = 'submitted' AND p.status = 'normal'
+         AND (pi.submitted_at < ins.submitted_at OR (pi.submitted_at = ins.submitted_at AND p.id < it.id))
+       ORDER BY pi.submitted_at DESC, p.id DESC LIMIT 1) AS prevQty,
       (SELECT o.id FROM inspection_items o WHERE o.resubmit_item_id = it.id) AS resubmitOf`;
     const order = 'ORDER BY ins.submitted_at DESC, it.id DESC';
     if (q.export === '1') {

@@ -6,9 +6,10 @@ const SEVERITY = { empty: -1, done: 0, idle: 1, overdue: 2, rejected: 3 };
 /** 库位 / 物料状态的文案 */
 export const STATUS_TEXT = { done: '今日已巡检', idle: '今日未巡检', overdue: '超期未巡检', rejected: '有驳回待重交', empty: '未放物料' };
 
+/** 被驳回记录的三种去向 */
+export const REJECT_TEXT = { rejected: '待重交', resubmitted: '已重交', covered: '已由他人覆盖' };
 /** 单条记录的状态 */
-export const ITEM_STATUS = { NORMAL: 'normal', REJECTED: 'rejected', RESUBMITTED: 'resubmitted', COVERED: 'covered' };
-export const ITEM_STATUS_TEXT = { normal: '正常', rejected: '被驳回 · 待重交', resubmitted: '被驳回 · 已重交', covered: '被驳回 · 已由他人覆盖' };
+export const ITEM_STATUS_TEXT = { normal: '正常', ...Object.fromEntries(Object.entries(REJECT_TEXT).map(([k, v]) => [k, `被驳回 · ${v}`])) };
 
 export function dayStart(ts) {
   const d = new Date(ts);
@@ -40,12 +41,4 @@ export function worstStatus(list) {
 /** 货架状态：各层所有物料中最严重的状态 */
 export function shelfStatus(materials, now, overdueDays = 7) {
   return worstStatus(materials.map((m) => materialStatus(m, now, overdueDays)));
-}
-
-/**
- * 自动结案的判定：被驳回的记录之后，同一物料只要有一条更晚的有效记录，就算“已由他人覆盖”。
- * rejectedSubmittedAt: 被驳回那条记录的提交时间；laterValidTimes: 该物料所有有效记录的提交时间。
- */
-export function isCovered(rejectedSubmittedAt, validTimes) {
-  return validTimes.some((t) => t > rejectedSubmittedAt);
 }

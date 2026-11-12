@@ -75,14 +75,12 @@ export default async function api(app) {
         args.push(like, like, like, like);
       }
       if (!levelId && !kw) return [];
-      const st = locationStatus(req.user.id).byMaterial;
-      return db
-        .prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`)
-        .all(...args)
-        .map((m) => {
-          const s = st.get(m.id) || {};
-          return { ...m, status: s.status || 'overdue', lastAt: s.lastAt ?? null, lastUser: s.lastUser ?? null, lastByMe: s.lastUserId === req.user.id, myRejected: s.myRejected || 0 };
-        });
+      const rows = db.prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`).all(...args);
+      const st = locationStatus(req.user.id, Date.now(), rows.map((m) => m.id)).byMaterial;
+      return rows.map((m) => {
+        const s = st.get(m.id) || {};
+        return { ...m, status: s.status || 'overdue', lastAt: s.lastAt ?? null, lastUser: s.lastUser ?? null, lastByMe: s.lastUserId === req.user.id, myRejected: s.myRejected || 0 };
+      });
     });
 
     // 上传一张照片：当场压缩、加水印

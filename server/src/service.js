@@ -60,6 +60,26 @@ export function autoClose(materialIds, now = Date.now()) {
 }
 
 /**
+ * autoClose 的反操作：覆盖它的记录没了（被撤回）之后，“已由他人覆盖”的记录如果不再有更晚的有效记录，恢复为待重交。
+ * 物料已删除的不恢复（那种是删物料时结的案）。
+ */
+export function reopenCovered(materialIds, now = Date.now()) {
+  const ids = [...new Set(materialIds)].filter(Boolean);
+  if (!ids.length) return 0;
+  return db
+    .prepare(
+      `UPDATE inspection_items SET status = 'rejected', closed_at = NULL, updated_at = ?
+       WHERE status = 'covered' AND material_id IN (${ids.map(() => '?').join(',')})
+         AND EXISTS (SELECT 1 FROM materials m WHERE m.id = inspection_items.material_id AND m.deleted = 0)
+         AND NOT EXISTS (
+           SELECT 1 FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+           WHERE it.material_id = inspection_items.material_id AND ${VALID}
+             AND ins.submitted_at > (SELECT o.submitted_at FROM inspections o WHERE o.id = inspection_items.inspection_id))`,
+    )
+    .run(now, ...ids).changes;
+}
+
+/**
  * 提交一次巡检。payload = { startedAt, items: [{ materialId, qty, photoIds }], replaceId? }
  * replaceId：当天撤回后重新提交，覆盖原巡检。
  */
@@ -137,13 +157,17 @@ export function withdrawInspection(user, id, now = Date.now()) {
   if (dayStart(ins.submitted_at) !== dayStart(now)) throw bad('已过当天，巡检已锁定，不能撤回');
   const block = withdrawBlock(id);
   if (block) throw bad(block);
-  db.prepare(`UPDATE inspections SET status = 'withdrawn' WHERE id = ?`).run(id);
-  audit(user.id, 'withdraw', 'inspection', id, null);
+  db.transaction(() => {
+    db.prepare(`UPDATE inspections SET status = 'withdrawn' WHERE id = ?`).run(id);
+    // 这次巡检如果覆盖过别人的驳回记录，撤回后那些记录要重新变回待重交
+    const reopened = reopenCovered(db.prepare('SELECT material_id FROM inspection_items WHERE inspection_id = ?').all(id).map((r) => r.material_id), now);
+    audit(user.id, 'withdraw', 'inspection', id, reopened ? { reopened } : null);
+  })();
 }
 
 /**
  * 管理员驳回记录（单条或批量），必须填原因。被驳回的记录作废。
- * 已经有更晚有效记录的，当场自动结案。返回 { rejected, covered, skipped }。
+ * 已经有更晚有效记录的，或者物料已经删除的，当场结案，不用重交。返回 { rejected, covered, skipped }。
  */
 export function rejectItems(admin, itemIds, reason, now = Date.now()) {
   const why = String(reason || '').trim();
@@ -152,11 +176,16 @@ export function rejectItems(admin, itemIds, reason, now = Date.now()) {
   if (!ids.length) throw bad('请选择要驳回的记录');
   if (ids.length > 500) throw bad('一次最多驳回 500 条');
   return db.transaction(() => {
-    const get = db.prepare(`SELECT it.id, it.material_id, it.status, ins.status AS ins_status FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE it.id = ?`);
+    const get = db.prepare(
+      `SELECT it.id, it.material_id, it.status, ins.status AS ins_status, m.deleted
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN materials m ON m.id = it.material_id WHERE it.id = ?`,
+    );
+    const close = db.prepare(`UPDATE inspection_items SET status = 'covered', closed_at = ? WHERE id = ?`);
     const upd = db.prepare(`UPDATE inspection_items SET status = 'rejected', reject_reason = ?, rejected_by = ?, rejected_at = ?, updated_at = ? WHERE id = ?`);
     const mats = [];
     let rejected = 0;
     let skipped = 0;
+    let gone = 0;
     for (const id of ids) {
       const it = get.get(id);
       if (!it) throw new HttpError(404, '记录不存在');
@@ -166,11 +195,14 @@ export function rejectItems(admin, itemIds, reason, now = Date.now()) {
       }
       upd.run(why, admin.id, now, now, id);
       audit(admin.id, 'reject', 'item', id, { reason: why });
-      mats.push(it.material_id);
       rejected++;
+      if (it.deleted) {
+        close.run(now, id); // 物料已删除，没法重交
+        gone++;
+      } else mats.push(it.material_id);
     }
     if (!rejected) throw bad('选中的记录都已经驳回过了，或者巡检已撤回');
-    return { rejected, skipped, covered: autoClose(mats, now) };
+    return { rejected, skipped, covered: gone + autoClose(mats, now) };
   })();
 }
 
@@ -304,15 +336,18 @@ export function myRejections(userId) {
 /**
  * 每种物料的最新有效数量、上一次数量，以及待重交的驳回记录数。
  * rejectedOf：只数某个人的待重交记录（手机端：红色只有本人看得到）；不传则数全部（看板、后台）。
+ * ids：只算这些物料（手机端搜索只要几十条，不用扫全部记录）。
  */
-export function currentRows({ rejectedOf } = {}) {
+export function currentRows({ rejectedOf, ids } = {}) {
+  if (ids && !ids.length) return [];
+  const only = ids ? `IN (${ids.map(Number).filter(Number.isInteger).join(',') || 'NULL'})` : '';
   return db
     .prepare(
       `WITH v AS (
          SELECT it.material_id, it.qty, ins.submitted_at, u.name AS user_name, ins.user_id,
                 ROW_NUMBER() OVER (PARTITION BY it.material_id ORDER BY ins.submitted_at DESC, it.id DESC) AS rn
          FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
-         WHERE ${VALID}
+         WHERE ${VALID} ${ids ? `AND it.material_id ${only}` : ''}
        )
        SELECT ${MATERIAL_COLS}, a.qty AS qty, a.submitted_at AS lastAt, a.user_name AS lastUser, a.user_id AS lastUserId, b.qty AS prevQty,
               (SELECT COUNT(*) FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
@@ -320,7 +355,7 @@ export function currentRows({ rejectedOf } = {}) {
        FROM ${MATERIAL_FROM}
        LEFT JOIN v a ON a.material_id = m.id AND a.rn = 1
        LEFT JOIN v b ON b.material_id = m.id AND b.rn = 2
-       WHERE m.deleted = 0 ORDER BY sl.code IS NULL, sl.code, m.code`,
+       WHERE m.deleted = 0 ${ids ? `AND m.id ${only}` : ''} ORDER BY sl.code IS NULL, sl.code, m.code`,
     )
     .all(...(rejectedOf ? [rejectedOf] : []))
     .map((r) => ({ ...r, delta: r.qty != null && r.prevQty != null ? r.qty - r.prevQty : null }));
@@ -329,12 +364,13 @@ export function currentRows({ rejectedOf } = {}) {
 /**
  * 手机端按库位浏览用的状态：今天全队有人巡检过算已巡检；红色只算本人的待重交。
  * 返回 { byMaterial: Map(id → {status,lastAt,lastUser,…}), byLevel: Map(levelId → status) }
+ * ids：只算这些物料（这时 byLevel 不完整，别用）。
  */
-export function locationStatus(userId, now = Date.now()) {
+export function locationStatus(userId, now = Date.now(), ids) {
   const days = getSettings().overdue_days;
   const byMaterial = new Map();
   const lists = new Map();
-  for (const r of currentRows({ rejectedOf: userId })) {
+  for (const r of currentRows({ rejectedOf: userId, ids })) {
     const status = materialStatus(r, now, days);
     byMaterial.set(r.id, { status, lastAt: r.lastAt, lastUser: r.lastUser, lastUserId: r.lastUserId, myRejected: r.rejected });
     if (r.levelId) {
