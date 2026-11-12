@@ -35,7 +35,7 @@ export function defaultLayout(rows = 4, perRow = 8, levels = 4) {
  *   rowCount, perRow, levels,
  *   rows: [{ count, offset, facing: 'N'|'S', gapBefore }],   // 每排可单独设置
  *   colGaps: [4],                                            // 在第 N 个货架之后留一格纵向通道
- *   obstacles: [{ type: 'door'|'pillar'|'aisle', x, y, w, h, label }]
+ *   obstacles: [{ type: 'door'|'pillar'|'aisle'|'entrance', x, y, w, h, label }]   // entrance：看板小人进出这层的地方
  * }
  */
 export function normalizeLayout(raw) {
@@ -61,7 +61,7 @@ export function normalizeLayout(raw) {
   const colGaps = [...new Set((l.colGaps || []).map((n) => int(n, 0, 0, 60)).filter((n) => n > 0))].sort((a, b) => a - b);
   const obstacles = (l.obstacles || [])
     .map((o) => ({
-      type: ['door', 'pillar', 'aisle'].includes(o.type) ? o.type : 'pillar',
+      type: ['door', 'pillar', 'aisle', 'entrance'].includes(o.type) ? o.type : 'pillar',
       x: int(o.x, 0, -2, 80),
       y: int(o.y, 0, -2, 80),
       w: int(o.w, 1, 1, 80),

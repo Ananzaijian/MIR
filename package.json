@@ -13,7 +13,8 @@
     "dev:server": "node --watch server/src/index.js",
     "dev:web": "npm -w web run dev",
     "seed": "node server/src/seed.js",
-    "test": "node --test server/test/"
+    "test": "node --test server/test/",
+    "sim": "node scripts/sim-crew.js"
   },
   "type": "module"
 }

@@ -8,6 +8,9 @@ import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, 
 import { ITEM_STATUS_TEXT, REJECT_TEXT } from '../../../shared/rules.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 
+const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
+const AUDIT_ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '楼层布局', settings: '配置', photos: '照片', board_token: '看板链接' };
+
 // ---------- Excel ----------
 async function sendXlsx(reply, filename, sheetName, columns, rows) {
   const wb = new ExcelJS.Workbook();
@@ -557,15 +560,38 @@ export default async function admin(app) {
     return { purged: n };
   });
 
-  // ================= 留痕 =================
-  app.get('/audit', async (req) => {
-    const size = 50;
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const total = db.prepare('SELECT COUNT(*) AS n FROM audit_logs').get().n;
+  // ================= 操作日志：只提供导出 =================
+  app.get('/audit/export', async (req, reply) => {
+    const to = parseDay(req.query.to) ?? dayStart();
+    const from = parseDay(req.query.from) ?? to - 29 * 86400000;
+    if (from > to) throw bad('开始日期不能晚于结束日期');
     const rows = db
-      .prepare(`SELECT a.id, a.action, a.entity, a.entity_id AS entityId, a.detail, a.at, u.name AS userName FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT ? OFFSET ?`)
-      .all(size, (page - 1) * size);
-    return { total, rows };
+      .prepare(
+        `SELECT a.action, a.entity, a.entity_id AS entityId, a.detail, a.at, u.name AS userName
+         FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id WHERE a.at >= ? AND a.at < ? ORDER BY a.id`,
+      )
+      .all(from, to + 86400000);
+    return sendXlsx(
+      reply,
+      '操作日志.xlsx',
+      '操作日志',
+      [
+        { header: '时间', key: 'time', width: 18 },
+        { header: '操作人', key: 'userName', width: 10 },
+        { header: '操作', key: 'action', width: 10 },
+        { header: '对象', key: 'entity', width: 10 },
+        { header: '对象 ID', key: 'entityId', width: 9 },
+        { header: '详情', key: 'detail', width: 80 },
+      ],
+      rows.map((r) => ({
+        time: fmtTime(r.at),
+        userName: r.userName || '',
+        action: AUDIT_ACTION[r.action] || r.action,
+        entity: AUDIT_ENTITY[r.entity] || r.entity,
+        entityId: r.entityId ?? '',
+        detail: r.detail || '',
+      })),
+    );
   });
 
   // 侧栏角标

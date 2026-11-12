@@ -116,5 +116,8 @@ export function usePanZoom(svgRef, vb) {
     clamp();
   }
 
-  return { size, k, unit, transform, dragging, zoomBy, reset, onWheel, onPointerDown, onPointerMove, onPointerUp, onClickCapture };
+  /** 当前平移量（SVG 单位），给需要自己换算坐标的人用 */
+  const offset = () => ({ x: tx.value, y: ty.value });
+
+  return { size, k, unit, transform, offset, dragging, zoomBy, reset, onWheel, onPointerDown, onPointerMove, onPointerUp, onClickCapture };
 }

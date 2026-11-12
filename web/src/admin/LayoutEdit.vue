@@ -59,7 +59,7 @@ const normalized = computed(() => {
 const shelves = computed(() => (normalized.value ? computeShelves(normalized.value) : []));
 
 function addObstacle(type) {
-  cur.value.layout.obstacles.push({ type, x: 0, y: 0, w: type === 'aisle' ? 4 : 1, h: 1, label: { door: '门', pillar: '柱', aisle: '通道' }[type] });
+  cur.value.layout.obstacles.push({ type, x: 0, y: 0, w: type === 'aisle' ? 4 : 1, h: 1, label: { door: '门', pillar: '柱', aisle: '通道', entrance: '入口' }[type] });
 }
 
 async function save() {
@@ -156,6 +156,7 @@ async function removeFloor() {
             <button class="btn sm" @click="addObstacle('door')">＋ 门</button>
             <button class="btn sm" @click="addObstacle('pillar')">＋ 柱子</button>
             <button class="btn sm" @click="addObstacle('aisle')">＋ 通道</button>
+            <button class="btn sm" title="看板上的巡检员小人从这里进出这一层；不设置时用门，没有门就用左下角" @click="addObstacle('entrance')">＋ 入口</button>
           </div>
           <p v-if="!cur.layout.obstacles.length" class="muted small">没有标注。坐标按网格算，左上角是 (0, 0)。</p>
           <table v-else class="table tight">
@@ -163,7 +164,7 @@ async function removeFloor() {
             <tbody>
               <tr v-for="(o, i) in cur.layout.obstacles" :key="i">
                 <td>
-                  <select v-model="o.type" class="select"><option value="door">门</option><option value="pillar">柱子</option><option value="aisle">通道</option></select>
+                  <select v-model="o.type" class="select"><option value="door">门</option><option value="pillar">柱子</option><option value="aisle">通道</option><option value="entrance">入口</option></select>
                 </td>
                 <td><input v-model.number="o.x" class="input num" type="number" min="-2" /></td>
                 <td><input v-model.number="o.y" class="input num" type="number" min="-2" /></td>

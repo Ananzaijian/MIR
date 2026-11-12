@@ -7,8 +7,8 @@ import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { api, session, withQuery, fmtAgo, fmtQty, fmtDelta, fmtTime, STATUS_TEXT } from '@/api';
 import { viewPhoto, toast } from '@/ui';
-import IsoView from './IsoView.vue';
-import FloorPlan from '@/components/FloorPlan.vue';
+import Warehouse from './Warehouse.vue';
+import { useLive } from './live.js';
 import Figure from '@/components/Figure.vue';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
@@ -54,7 +54,8 @@ const clock = ref(Date.now());
 const floorId = ref(null); // null = 总览
 const tip = ref(null); // { shelf, x, y }
 const drawer = ref(null); // { shelf, detail }
-const view = ref(null); // 当前的仓库视图（总览或俯视图），用来控制缩放
+const view = ref(null); // 仓库视图，用来控制缩放
+const live = useLive(token); // 巡检员小人：在线状态和位置（SSE 实时推送）
 
 async function get(url) {
   const res = await fetch(withQuery(url, { token }));
@@ -242,8 +243,19 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
         </div>
         <div class="stage-body">
           <p v-if="!data.floors.length" class="empty">还没有配置仓库布局</p>
-          <IsoView v-else-if="!floor" ref="view" :floors="data.floors" @enter="(f) => { tip = null; floorId = f.id; }" @hover="onHover" @leave="tip = null" />
-          <FloorPlan v-else ref="view" zoomable :shelves="floor.shelves" :obstacles="floor.obstacles" interactive :active="drawer?.shelf.id" @hover="onHover" @leave="tip = null" @pick="openShelf" />
+          <Warehouse
+            v-else
+            ref="view"
+            :floors="data.floors"
+            :floor-id="floorId"
+            :active="drawer?.shelf.id ?? null"
+            :people="live.people.value"
+            :server-offset="live.offset.value"
+            @enter="(f) => { tip = null; floorId = f.id; }"
+            @hover="onHover"
+            @leave="tip = null"
+            @pick="openShelf"
+          />
         </div>
         <div v-if="data.floors.length" class="zoom">
           <button class="btn sm" aria-label="缩小" :disabled="!view || view.k <= 1" @click="view.zoomBy(1 / 1.5)">−</button>
@@ -251,7 +263,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
           <button class="btn sm" aria-label="放大" @click="view.zoomBy(1.5)">＋</button>
         </div>
         <p class="stage-foot muted">
-          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某层楼进入俯视图 · 方块顶面是货架状态，侧面每一段是一个货架层' }} · 滚轮缩放，放大后可拖动
+          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某层楼进入俯视图 · 方块顶面是货架状态，侧面每一段是一个货架层 · 左下角是巡检员，上线后会走到正在巡检的货架' }} · 滚轮缩放，放大后可拖动
         </p>
       </section>
 

@@ -4,6 +4,7 @@ import { db, verifyPassword, bad, HttpError } from '../db.js';
 import { processPhoto, deletePhoto } from '../photos.js';
 import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
 import { locationTree } from '../warehouse.js';
+import { beat, leave, arrive, shelfOfLevel, shelfOfMaterial } from '../presence.js';
 
 export function userFromRequest(req) {
   const h = req.headers.authorization || '';
@@ -51,7 +52,19 @@ export default async function api(app) {
 
     r.get('/me', async (req) => req.user);
 
+    // 在线状态：手机巡检页在前台时每 30 秒一次心跳，超过 2 分钟没有就算下线（锁屏一会儿不算）
+    r.post('/presence/beat', async (req) => {
+      beat(req.user);
+      return { ok: true };
+    });
+    // 巡检员点进了某个货架层：看板上的小人往那个货架走
+    r.post('/presence/at', async (req) => {
+      arrive(req.user, shelfOfLevel(Number(req.body?.levelId)), 'browse');
+      return { ok: true };
+    });
+
     r.post('/logout', async (req) => {
+      leave(req.user);
       db.prepare('DELETE FROM sessions WHERE token = ?').run(req.headers.authorization.slice(7));
       return { ok: true };
     });
@@ -90,6 +103,7 @@ export default async function api(app) {
       const file = await req.file();
       if (!file) throw bad('没有收到照片');
       const buf = await file.toBuffer();
+      arrive(req.user, shelfOfMaterial(m.id), 'photo'); // 小人开始摆弄货架
       return processPhoto(buf, { user: req.user, material: m });
     });
 

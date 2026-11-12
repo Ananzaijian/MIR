@@ -4,6 +4,7 @@ import { db, getSettings, HttpError, dayStart, fmtDate } from '../db.js';
 import { currentRows, VALID } from '../service.js';
 import { materialStatus, worstStatus } from '../../../shared/rules.js';
 import { normalizeLayout } from '../../../shared/layout.js';
+import { snapshot, subscribe } from '../presence.js';
 
 function checkToken(req) {
   const want = Buffer.from(getSettings().board_token);
@@ -161,4 +162,25 @@ export default async function board(app) {
   app.addHook('preHandler', async (req) => checkToken(req));
   app.get('/', async () => boardData());
   app.get('/shelf/:id', async (req) => shelfDetail(Number(req.params.id)));
+
+  // 巡检员小人：SSE 推送在线、下线、到达货架。连上先发一份快照。
+  app.get('/live', (req, reply) => {
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    res.write('retry: 3000\n\n');
+    send({ type: 'snapshot', ...snapshot() });
+    const off = subscribe(send);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.raw.on('close', () => {
+      clearInterval(ping);
+      off();
+    });
+  });
 }

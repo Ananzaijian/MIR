@@ -52,6 +52,22 @@ async function resetToken() {
   }
 }
 
+// 操作日志导出：默认近 30 天
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const logTo = ref(iso(new Date()));
+const logFrom = ref(iso(new Date(Date.now() - 29 * 86400000)));
+const exporting = ref(false);
+async function exportLog() {
+  exporting.value = true;
+  try {
+    await api.download('/api/admin/audit/export', { from: logFrom.value, to: logTo.value }, `操作日志_${logFrom.value}_${logTo.value}.xlsx`);
+  } catch (e) {
+    toastErr(e);
+  } finally {
+    exporting.value = false;
+  }
+}
+
 async function purge() {
   if (!(await confirm(`清理 ${photos.value.expired} 张过期照片？`, `会删除 ${photos.value.retainDays} 天前的照片文件，不能恢复。\n巡检记录和数量不受影响。`, { okText: '清理', danger: true }))) return;
   try {
@@ -69,7 +85,7 @@ async function purge() {
     <div class="page-head">
       <div>
         <h1>设置</h1>
-        <p class="sub">超期天数 · 看板链接 · 照片清理</p>
+        <p class="sub">超期天数 · 看板链接 · 照片清理 · 操作日志</p>
       </div>
     </div>
     <p v-if="!s" class="empty">加载中…</p>
@@ -116,6 +132,18 @@ async function purge() {
             <span class="muted small"><br />清理只删照片文件，巡检记录保留。</span>
           </p>
           <button class="btn danger" :disabled="!photos.expired" @click="purge">清理过期照片</button>
+        </div>
+      </div>
+
+      <div class="card pad">
+        <h2 class="sec">操作日志</h2>
+        <p class="muted small" style="margin-bottom: 10px">提交、撤回、驳回、重交和资料修改都会记录下来，需要时导出成 Excel 查看。</p>
+        <div class="row wrap">
+          <input v-model="logFrom" class="input num" type="date" aria-label="开始日期" :max="logTo" />
+          <span class="muted">至</span>
+          <input v-model="logTo" class="input num" type="date" aria-label="结束日期" :min="logFrom" />
+          <span class="grow"></span>
+          <button class="btn" :disabled="exporting || !logFrom || !logTo" @click="exportLog">{{ exporting ? '导出中…' : '导出操作日志' }}</button>
         </div>
       </div>
     </template>

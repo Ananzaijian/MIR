@@ -1,4 +1,5 @@
 import { createApp } from 'vue';
+import { setPresenceActive } from './m/presence.js';
 import { createRouter, createWebHistory } from 'vue-router';
 import './styles/base.css';
 import App from './App.vue';
@@ -30,7 +31,6 @@ const routes = [
       { path: 'layout', component: () => import('./admin/LayoutEdit.vue'), meta: { title: '仓库布局' } },
       { path: 'users', component: () => import('./admin/Users.vue'), meta: { title: '人员' } },
       { path: 'settings', component: () => import('./admin/Settings.vue'), meta: { title: '设置' } },
-      { path: 'audit', component: () => import('./admin/Audit.vue'), meta: { title: '操作留痕' } },
     ],
   },
 
@@ -48,6 +48,7 @@ router.beforeEach((to) => {
   return true;
 });
 router.afterEach((to) => {
+  setPresenceActive(to.path === '/m' || to.path.startsWith('/m/'));
   document.title = to.meta.title ? `${to.meta.title} · 物料巡检` : '物料巡检';
 });
 setUnauthorizedHandler(() => {

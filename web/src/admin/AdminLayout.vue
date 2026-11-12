@@ -31,7 +31,6 @@ const NAV = [
   { to: '/admin/users', text: '人员', icon: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 20c1-4 4.5-5.5 8-5.5s7 1.500 8 5.5' },
   { group: '系统' },
   { to: '/admin/settings', text: '设置', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4' },
-  { to: '/admin/audit', text: '操作留痕', icon: 'M12 7v5l3 2M12 21a9 9 0 100-18 9 9 0 000 18z' },
 ];
 
 async function openBoard() {

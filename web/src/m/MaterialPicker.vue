@@ -3,6 +3,7 @@
 import { ref, watch, onMounted, computed } from 'vue';
 import { NavBar, Search, Tabs, Tab } from 'vant';
 import { api, fmtClock, fmtAgo, STATUS_TEXT } from '@/api';
+import { reportLevel } from './presence.js';
 
 const props = defineProps({ taken: { type: Array, default: () => [] } }); // 草稿里已登记的物料 id
 const emit = defineEmits(['pick', 'cancel']);
@@ -54,7 +55,7 @@ onMounted(async () => {
     if (sh) {
       shelf.value = sh;
       const lv = sh.levels.find((l) => l.id === saved?.level);
-      if (lv) openLevel(lv);
+      if (lv) openLevel(lv, true);
     }
   } catch (e) {
     error.value = e.message;
@@ -75,10 +76,11 @@ function pickShelf(s) {
   level.value = null;
   remember();
 }
-async function openLevel(l) {
+async function openLevel(l, restoring = false) {
   level.value = l;
   levelItems.value = null;
   remember();
+  if (!restoring) reportLevel(l.id);
   try {
     levelItems.value = await api.get('/api/materials', { levelId: l.id });
   } catch (e) {

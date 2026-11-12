@@ -54,9 +54,9 @@ const dark = (s) => s.status === 'rejected' || s.status === 'done';
       <template v-if="o.type === 'pillar'">
         <rect :x="o.x * C + 10" :y="o.y * C + 10" :width="o.w * C - 20" :height="o.h * C - 20" rx="4" fill="#cfcfcb" />
       </template>
-      <template v-else-if="o.type === 'door'">
-        <rect :x="o.x * C + 3" :y="o.y * C + 3" :width="o.w * C - 6" :height="o.h * C - 6" rx="8" fill="none" stroke="var(--ink3)" stroke-width="1.5" stroke-dasharray="5 4" />
-        <text :x="(o.x + o.w / 2) * C" :y="(o.y + o.h / 2) * C + 4" text-anchor="middle" class="lab">{{ o.label || '门' }}</text>
+      <template v-else-if="o.type === 'door' || o.type === 'entrance'">
+        <rect :x="o.x * C + 3" :y="o.y * C + 3" :width="o.w * C - 6" :height="o.h * C - 6" rx="8" :fill="o.type === 'entrance' ? 'var(--fill)' : 'none'" stroke="var(--ink3)" stroke-width="1.5" stroke-dasharray="5 4" />
+        <text :x="(o.x + o.w / 2) * C" :y="(o.y + o.h / 2) * C + 4" text-anchor="middle" class="lab">{{ o.label || (o.type === 'door' ? '门' : '入口') }}</text>
       </template>
       <template v-else>
         <rect :x="o.x * C + 3" :y="o.y * C + 14" :width="o.w * C - 6" :height="o.h * C - 28" rx="6" fill="var(--fill)" />
