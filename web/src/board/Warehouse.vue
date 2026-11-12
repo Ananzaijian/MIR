@@ -490,7 +490,7 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
         <g
           v-for="fl in scene"
           :key="fl.f.id"
-          class="floor fade-in"
+          class="floor"
           :transform="fl.t"
           tabindex="0"
           role="button"
@@ -502,7 +502,7 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
           <polygon :points="fl.slabR" fill="#d2d1cc" />
           <polygon class="slab" :points="fl.slabTop" vector-effect="non-scaling-stroke" />
           <template v-if="lod > 0">
-            <polygon v-for="(o, i) in fl.flats" :key="'f' + i" :points="o.d" :fill="o.type === 'door' ? 'none' : '#f0efed'" :stroke="o.type === 'door' || o.type === 'entrance' ? '#9a9a97' : 'none'" stroke-dasharray="4 3" />
+            <polygon v-for="(o, i) in fl.flats" :key="'f' + i" class="fade-in" :points="o.d" :fill="o.type === 'door' ? 'none' : '#f0efed'" :stroke="o.type === 'door' || o.type === 'entrance' ? '#9a9a97' : 'none'" stroke-dasharray="4 3" />
           </template>
           <g :class="'lod' + lod">
             <template v-for="sh in fl.solids" :key="sh.key">
@@ -630,7 +630,8 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
   font-size: 12px;
   fill: var(--ink3);
 }
-/* 落地后才出现的细节（分层色带、标签、编号）淡入，和转场画面衔接 */
+/* 落地后才出现的细节（标签、门和通道、编号）淡入，和转场画面衔接。
+   货架和楼板本身不能淡入：转场最后一帧已经画着它们，再从透明淡入就会闪一下 */
 .fade-in,
 .label {
   animation: fadein 0.25s ease-out;

@@ -238,8 +238,9 @@ export class Crew {
         else px = b || a;
         alpha = sameFloor ? this.alpha(leg.a) : this.alpha(leg.a) * (1 - t) + this.alpha(leg.b) * t;
         if (b && px) {
-          const dx = b[0] - px[0];
+          const dx = b[0] - px[0], dy = b[1] - px[1];
           if (Math.abs(dx) > 0.5) f.flip = dx < 0;
+          if (Math.hypot(dx, dy) > 0.5) f.ang = Math.atan2(dy, dx);
         }
       } else {
         px = this.pixel(f.pos);
@@ -248,7 +249,16 @@ export class Crew {
         if (f.face && f.pos.k === 'floor') {
           const c = this.view.toPixel(f.pos.f, f.face.gx + 0.5, f.face.gy + 0.5);
           if (c && px && Math.abs(c[0] - px[0]) > 0.5) f.flip = c[0] < px[0];
+          if (c && px && Math.hypot(c[0] - px[0], c[1] - px[1]) > 0.5) f.ang = Math.atan2(c[1] - px[1], c[0] - px[0]);
         }
+      }
+      // 俯视时身体朝向：平滑转过去，不要一下子跳
+      if (f.ang != null) {
+        if (f.angS == null) f.angS = f.ang;
+        let d = f.ang - f.angS;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        f.angS += d * Math.min(1, dt * 12);
+        if (Math.abs(d) > 0.01) moving = true;
       }
       f.px = px;
       f.alpha = px ? alpha : 0;
