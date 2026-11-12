@@ -36,7 +36,14 @@ export async function buildApp() {
   // 前端产物 + SPA 回退
   if (fs.existsSync(WEB_DIST)) {
     // 用通配路由按需读文件：重新构建前端后不用重启服务
-    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/' });
+    // index.html 每次都向服务器确认，重新打包后浏览器马上拿到新版本；带哈希的资源文件照常缓存
+    await app.register(fastifyStatic, {
+      root: WEB_DIST,
+      prefix: '/',
+      setHeaders(reply, file) {
+        if (file.endsWith('.html')) reply.header('Cache-Control', 'no-cache');
+      },
+    });
     app.setNotFoundHandler((req, reply) => {
       if (req.method !== 'GET' || req.url.startsWith('/api/') || req.url.startsWith('/photos/') || req.url.startsWith('/assets/')) {
         return reply.status(404).send({ error: '不存在' });
