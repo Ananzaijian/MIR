@@ -41,7 +41,13 @@ export class Crew {
     this.grids.clear();
     for (const f of floors) {
       const grid = buildGrid(f.shelves, f.obstacles);
-      this.grids.set(f.id, { grid, entrance: entranceCell(grid, f.obstacles), shelves: new Map(f.shelves.map((s) => [s.id, s])) });
+      // 能挡住小人的东西：货架（按层数算高度）和柱子
+      const lv = this.view.levelHeight || 7;
+      const blockers = [
+        ...f.shelves.map((s) => ({ x0: s.gx + 0.1, y0: s.gy + 0.1, x1: s.gx + 0.9, y1: s.gy + 0.9, z: Math.max(1, s.levels?.length || 1) * lv })),
+        ...f.obstacles.filter((o) => o.type === 'pillar').map((o) => ({ x0: o.x + 0.3, y0: o.y + 0.3, x1: o.x + o.w - 0.3, y1: o.y + o.h - 0.3, z: 34 })),
+      ];
+      this.grids.set(f.id, { grid, entrance: entranceCell(grid, f.obstacles), shelves: new Map(f.shelves.map((s) => [s.id, s])), blockers });
     }
   }
 
@@ -209,6 +215,7 @@ export class Crew {
   /** 每帧：推进路段、算像素位置。返回是否还有人在动 */
   step(dt, now) {
     let moving = false;
+    const top = this.view.topStyle();
     for (const f of this.figs.values()) {
       if (f.legs.length) {
         moving = true;
@@ -240,7 +247,7 @@ export class Crew {
         if (b && px) {
           const dx = b[0] - px[0], dy = b[1] - px[1];
           if (Math.abs(dx) > 0.5) f.flip = dx < 0;
-          if (Math.hypot(dx, dy) > 0.5) f.ang = Math.atan2(dy, dx);
+          if (top && Math.hypot(dx, dy) > 0.5) f.ang = Math.atan2(dy, dx);
         }
       } else {
         px = this.pixel(f.pos);
@@ -249,11 +256,15 @@ export class Crew {
         if (f.face && f.pos.k === 'floor') {
           const c = this.view.toPixel(f.pos.f, f.face.gx + 0.5, f.face.gy + 0.5);
           if (c && px && Math.abs(c[0] - px[0]) > 0.5) f.flip = c[0] < px[0];
-          if (c && px && Math.hypot(c[0] - px[0], c[1] - px[1]) > 0.5) f.ang = Math.atan2(c[1] - px[1], c[0] - px[0]);
+          if (top && c && px && Math.hypot(c[0] - px[0], c[1] - px[1]) > 0.5) f.ang = Math.atan2(c[1] - px[1], c[0] - px[0]);
         }
       }
-      // 俯视时身体朝向：平滑转过去，不要一下子跳
-      if (f.ang != null) {
+      // 俯视时身体朝向：平滑转过去，不要一下子跳。总览是侧面小人，只用左右翻转，不算角度；
+      // 回到总览时清掉，下次进俯视图直接按当时的方向摆好，不会从旧角度转一大圈
+      if (!top) {
+        f.ang = null;
+        f.angS = null;
+      } else if (f.ang != null) {
         if (f.angS == null) f.angS = f.ang;
         let d = f.ang - f.angS;
         d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -264,6 +275,43 @@ export class Crew {
       f.alpha = px ? alpha : 0;
     }
     return moving;
+  }
+
+  /**
+   * 总览里挡在小人前面的货架和柱子：返回它们在屏幕上的轮廓（相对小人脚下的像素坐标，SVG path），
+   * 用作小人身体的遮罩。站在货架背面（屏幕上在货架右上方）时，身子会被货架挡住，只露出头。
+   * 俯视图里货架几乎没有高度，不用遮。
+   */
+  occluders(f) {
+    if (!f.px || this.view.topStyle()) return '';
+    const pos = this.here(f);
+    if (pos.k !== 'floor') return '';
+    const g = this.grids.get(pos.f);
+    if (!g) return '';
+    const depth = pos.x + pos.y;
+    const [px, py] = f.px;
+    // 小人在屏幕上大约占的范围（脚下为原点，往上 36 像素）
+    const fx0 = px - 12, fx1 = px + 12, fy0 = py - 36, fy1 = py + 4;
+    let d = '';
+    for (const b of g.blockers) {
+      if (b.x0 - pos.x > 4 || pos.x - b.x1 > 4 || b.y0 - pos.y > 4 || pos.y - b.y1 > 4) continue;
+      if ((b.x0 + b.x1) / 2 + (b.y0 + b.y1) / 2 <= depth) continue; // 在小人后面
+      // 等轴测下方块的外轮廓是六边形
+      const pts = [
+        [b.x0, b.y0, b.z], [b.x1, b.y0, b.z], [b.x1, b.y0, 0], [b.x1, b.y1, 0], [b.x0, b.y1, 0], [b.x0, b.y1, b.z],
+      ].map(([x, y, z]) => this.view.toPixel(pos.f, x, y, z));
+      if (pts.some((p) => !p)) continue;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [x, y] of pts) {
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+      if (maxX < fx0 || minX > fx1 || maxY < fy0 || minY > fy1) continue;
+      d += 'M' + pts.map(([x, y]) => `${(x - px).toFixed(1)},${(y - py).toFixed(1)}`).join('L') + 'Z';
+    }
+    return d;
   }
 
   /** 最早一个在休息区停下来的人什么时候再动（没有返回 0），用定时器叫醒，停着时不占帧 */

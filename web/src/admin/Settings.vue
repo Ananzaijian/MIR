@@ -17,7 +17,20 @@ async function load() {
 }
 onMounted(load);
 
-const boardUrl = computed(() => (s.value ? `${location.origin}/board?token=${s.value.board_token}` : ''));
+// 看板链接要发到大屏、手机上用：本机用 localhost 打开后台时，换成本机的局域网 IP
+const lanHosts = ref([]);
+const lanIp = ref('');
+const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+async function loadHosts() {
+  if (!isLocal) return;
+  try {
+    lanHosts.value = (await api.get('/api/admin/lan-hosts')).hosts;
+    lanIp.value = lanHosts.value[0]?.ip || '';
+  } catch {}
+}
+onMounted(loadHosts);
+const boardOrigin = computed(() => (isLocal && lanIp.value ? `${location.protocol}//${lanIp.value}${location.port ? ':' + location.port : ''}` : location.origin));
+const boardUrl = computed(() => (s.value ? `${boardOrigin.value}/board?token=${s.value.board_token}` : ''));
 
 async function save() {
   saving.value = true;
@@ -85,7 +98,7 @@ async function purge() {
     <div class="page-head">
       <div>
         <h1>设置</h1>
-        <p class="sub">超期天数 · 看板链接 · 照片清理 · 操作日志</p>
+        <p class="sub">超期天数 · 变化门槛 · 看板链接 · 照片清理 · 操作日志</p>
       </div>
     </div>
     <p v-if="!s" class="empty">加载中…</p>
@@ -107,6 +120,13 @@ async function purge() {
           <div class="ctl"><input v-model.number="s.photo_retain_days" class="input num" type="number" min="30" max="3650" required /> <span class="muted">天</span></div>
         </div>
         <div class="set">
+          <div>
+            <b>数量变化门槛</b>
+            <p class="muted small">看板“数量变化最大”只列这次和上次相比变化达到这个比例的物料，按比例从大到小排。从 0 变成有货也会列出。</p>
+          </div>
+          <div class="ctl"><input v-model.number="s.change_pct" class="input num" type="number" min="1" max="1000" required /> <span class="muted">%</span></div>
+        </div>
+        <div class="set">
           <div><b>看板标题</b></div>
           <div class="ctl"><input v-model="s.board_title" class="input" style="width: 240px" maxlength="40" /></div>
         </div>
@@ -115,8 +135,13 @@ async function purge() {
 
       <div class="card pad">
         <h2 class="sec">看板链接</h2>
-        <p class="muted small" style="margin-bottom: 10px">拿到链接的人不用登录就能看看板，但只能看，不能驳回。</p>
+        <p class="muted small" style="margin-bottom: 10px">
+          拿到链接的人不用登录就能看看板，但只能看，不能驳回。<template v-if="isLocal && lanIp">链接里用的是本机的局域网地址，同一个 Wi-Fi 下的电脑和手机都能打开。</template>
+        </p>
         <div class="row wrap">
+          <select v-if="lanHosts.length > 1" v-model="lanIp" class="select" style="width: auto" aria-label="选择本机网卡地址">
+            <option v-for="h in lanHosts" :key="h.ip" :value="h.ip">{{ h.ip }}（{{ h.name }}）</option>
+          </select>
           <input class="input grow num" :value="boardUrl" readonly @focus="$event.target.select()" />
           <button class="btn" @click="copyUrl">复制</button>
           <a class="btn" :href="boardUrl" target="_blank" rel="noopener">打开 ↗</a>

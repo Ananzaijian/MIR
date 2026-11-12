@@ -433,13 +433,13 @@ watch(
 
 // ---------- 给小人用的坐标换算 ----------
 const viewApi = {
-  /** 楼层 fid 的世界坐标 (x, y) → 相对容器左上角的像素 */
-  toPixel(fid, x, y) {
+  /** 楼层 fid 的世界坐标 (x, y, 高度 z) → 相对容器左上角的像素 */
+  toPixel(fid, x, y, z = 0) {
     const pl = placedById.value.get(fid);
     const vb = cur.vb;
     const size = pz.size.value;
     if (!pl || !vb || !size.w) return null;
-    const [sx, sy] = project(x + pl.ox, y + pl.oy, 0, camera(cur.e));
+    const [sx, sy] = project(x + pl.ox, y + pl.oy, z, camera(cur.e));
     const k = cur.k ?? 1, t = cur.t || { x: 0, y: 0 };
     const vx = sx * k + t.x, vy = sy * k + t.y;
     const m = Math.min(size.w / vb.w, size.h / vb.h);
@@ -455,6 +455,7 @@ const viewApi = {
   floorAlpha: (fid) => cur.ops.get(fid) ?? 0,
   restAlpha: () => 1 - Math.min(1, cur.e * 1.7),
   topStyle: () => cur.e > 0.5,
+  levelHeight: LV, // 每个货架层的高度（SVG 单位），算遮挡用
   restRect,
 };
 

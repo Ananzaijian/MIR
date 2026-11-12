@@ -2,11 +2,11 @@ import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { ROOT, PHOTO_DIR, migrate, getSettings } from './db.js';
 import { cleanOrphans } from './photos.js';
+import { lanHosts } from './net.js';
 import api from './routes/api.js';
 import admin from './routes/admin.js';
 import board from './routes/board.js';
@@ -47,13 +47,6 @@ export async function buildApp() {
   return app;
 }
 
-function lanAddresses() {
-  return Object.values(os.networkInterfaces())
-    .flat()
-    .filter((i) => i && i.family === 'IPv4' && !i.internal)
-    .map((i) => i.address);
-}
-
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('index.js')) {
   if (!fs.existsSync(WEB_DIST) && !process.env.MIR_NO_BUILD) {
     console.log('首次启动，正在构建前端……');
@@ -63,7 +56,7 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` || proc
   cleanOrphans();
   await app.listen({ port: PORT, host: '0.0.0.0' });
   const token = getSettings().board_token;
-  const hosts = lanAddresses();
+  const hosts = lanHosts().map((h) => h.ip);
   console.log('\n物料巡检系统已启动\n');
   console.log(`  本机        http://localhost:${PORT}`);
   for (const h of hosts) console.log(`  局域网      http://${h}:${PORT}      ← 手机连同一个 Wi-Fi 后访问`);

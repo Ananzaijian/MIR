@@ -7,6 +7,7 @@ import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView } from '
 import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, rejectItems, unrejectItem } from '../service.js';
 import { ITEM_STATUS_TEXT, REJECT_TEXT } from '../../../shared/rules.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
+import { lanHosts } from '../net.js';
 
 const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
 const AUDIT_ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '楼层布局', settings: '配置', photos: '照片', board_token: '看板链接' };
@@ -523,11 +524,15 @@ export default async function admin(app) {
   // ================= 配置 =================
   app.get('/settings', async () => getSettings());
 
+  // 本机局域网地址：看板链接要发给大屏和手机，不能写 localhost
+  app.get('/lan-hosts', async () => ({ hosts: lanHosts() }));
+
   app.put('/settings', async (req) => {
     const b = req.body || {};
     const rules = {
       overdue_days: [1, 90, true],
       photo_retain_days: [30, 3650, true],
+      change_pct: [1, 1000, true],
     };
     const before = getSettings();
     for (const [k, [min, max, isInt]] of Object.entries(rules)) {

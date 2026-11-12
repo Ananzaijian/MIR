@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import { db, getSettings, HttpError, dayStart, fmtDate } from '../db.js';
 import { currentRows, VALID } from '../service.js';
-import { materialStatus, worstStatus } from '../../../shared/rules.js';
+import { materialStatus, worstStatus, bigChanges } from '../../../shared/rules.js';
 import { normalizeLayout } from '../../../shared/layout.js';
 import { snapshot, subscribe } from '../presence.js';
 
@@ -98,29 +98,28 @@ export function boardData(now = Date.now()) {
       `SELECT m.name, sl.code AS location, u.name AS userName, it.rejected_at AS at, it.reject_reason AS reason, it.status
        FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
        JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
-       WHERE ins.status = 'submitted' AND it.status != 'normal' AND it.rejected_at >= ? ORDER BY it.rejected_at DESC, it.id DESC LIMIT 5`,
+       WHERE ins.status = 'submitted' AND it.status != 'normal' AND it.rejected_at >= ? ORDER BY it.rejected_at DESC, it.id DESC LIMIT 100`,
     )
     .all(today);
   const rejOpen = rows.reduce((a, r) => a + r.rejected, 0); // 全部还没重交的（不限哪天驳回）
 
-  // 5. 数量变化最大的物料（近 7 天内登记的最新一次变化）
-  const top = rows
-    .filter((r) => r.delta && r.lastAt >= today - 6 * 86400000)
-    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
-    .slice(0, 6)
-    .map((r) => ({ id: r.id, name: r.name, location: r.location, unit: r.unit, qty: r.qty, prevQty: r.prevQty, delta: r.delta, lastAt: r.lastAt }));
+  // 5. 数量变化最大的物料：近 7 天内登记的最新一次，按变化比例排，只列达到门槛的
+  const top = bigChanges(rows, { since: today - 6 * 86400000, minPct: s.change_pct })
+    .slice(0, 50)
+    .map((r) => ({ id: r.id, name: r.name, location: r.location, unit: r.unit, qty: r.qty, prevQty: r.prevQty, delta: r.delta, pct: r.pct, lastAt: r.lastAt }));
 
   return {
     title: s.board_title,
     now,
     overdueDays: s.overdue_days,
+    changePct: s.change_pct,
     floors,
     stats: {
       today: { inspectors, activeInspectors: activeToday, materials: rows.length, doneMaterials: doneToday },
       uncovered: {
         count: uncovered.length,
         total: rows.length,
-        list: uncovered.slice(0, 8).map((r) => ({ id: r.id, name: r.name, location: r.location, lastAt: r.lastAt })),
+        list: uncovered.slice(0, 500).map((r) => ({ id: r.id, name: r.name, location: r.location, lastAt: r.lastAt })),
       },
       trend,
       rejected: { today: rej.total, todayPending: rej.pending, open: rejOpen, latest: rejLatest },

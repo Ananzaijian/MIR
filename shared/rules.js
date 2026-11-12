@@ -42,3 +42,21 @@ export function worstStatus(list) {
 export function shelfStatus(materials, now, overdueDays = 7) {
   return worstStatus(materials.map((m) => materialStatus(m, now, overdueDays)));
 }
+
+/**
+ * 看板“数量变化最大”：近期登记的最新一次数量，和上一次比变化了多少比例。
+ * 比例 = |这次 − 上次| ÷ 上次；上次是 0、这次不是 0（从无到有）算无穷大，排最前。
+ * 只保留比例 ≥ minPct% 的，按比例从大到小排，比例相同按变化的绝对数排。
+ * rows: [{ qty, prevQty, lastAt, ... }]；返回的每行多一个 pct（百分数，从无到有为 null）。
+ */
+export function bigChanges(rows, { since, minPct }) {
+  return rows
+    .filter((r) => r.qty != null && r.prevQty != null && r.qty !== r.prevQty && r.lastAt >= since)
+    .map((r) => {
+      const ratio = r.prevQty > 0 ? Math.abs(r.qty - r.prevQty) / r.prevQty : Infinity;
+      return { ...r, delta: r.qty - r.prevQty, ratio };
+    })
+    .filter((r) => r.ratio * 100 >= minPct - 1e-9)
+    .sort((a, b) => b.ratio - a.ratio || Math.abs(b.delta) - Math.abs(a.delta))
+    .map(({ ratio, ...r }) => ({ ...r, pct: Number.isFinite(ratio) ? Math.round(ratio * 1000) / 10 : null }));
+}

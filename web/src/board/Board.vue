@@ -8,6 +8,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import { api, session, withQuery, fmtAgo, fmtQty, fmtDelta, fmtTime, STATUS_TEXT } from '@/api';
 import { viewPhoto, toast } from '@/ui';
 import Warehouse from './Warehouse.vue';
+import AutoPager from './AutoPager.vue';
 import { useLive } from './live.js';
 import Figure from '@/components/Figure.vue';
 
@@ -203,6 +204,11 @@ const onResize = () => chart.value?.resize();
 onMounted(() => window.addEventListener('resize', onResize));
 onUnmounted(() => window.removeEventListener('resize', onResize));
 
+// 右侧列表的翻页信息（显示在标题旁）
+const pg = ref({ uncovered: null, rejected: null, top: null });
+const pgText = (k) => (pg.value[k]?.pages > 1 ? `${pg.value[k].page} / ${pg.value[k].pages}` : '');
+// 变化比例：100% 以内保留一位小数里有意义的部分，大的取整
+const fmtPct = (p) => (p >= 100 ? Math.round(p) : Math.round(p * 10) / 10) + '%';
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 </script>
@@ -269,7 +275,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 
       <!-- 统计栏 -->
       <aside class="stats">
-        <section class="card blk">
+        <section class="card blk fixed">
           <h2>今日进度</h2>
           <div class="two">
             <div>
@@ -286,16 +292,18 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
         </section>
 
         <section class="card blk">
-          <h2>物料覆盖 <span class="h-sub">近 {{ data.overdueDays }} 天无人巡检</span></h2>
+          <h2>物料覆盖 <span class="h-sub">近 {{ data.overdueDays }} 天无人巡检</span><span v-if="pgText('uncovered')" class="pg num">{{ pgText('uncovered') }}</span></h2>
           <p class="big num" :class="{ amber: data.stats.uncovered.count }">{{ data.stats.uncovered.count }}<small> / {{ data.stats.uncovered.total }} 种</small></p>
-          <ul class="list">
-            <li v-for="m in data.stats.uncovered.list.slice(0, 4)" :key="m.id">
-              <span class="grow ellipsis">{{ m.name }}</span>
-              <span class="loc num">{{ m.location || '未分配' }}</span>
-              <span class="when">{{ fmtAgo(m.lastAt) }}</span>
-            </li>
-            <li v-if="!data.stats.uncovered.count" class="ok">全部物料都巡检到了</li>
-          </ul>
+          <AutoPager v-if="data.stats.uncovered.count" class="list" :items="data.stats.uncovered.list" @info="pg.uncovered = $event">
+            <template #default="{ item: m }">
+              <li>
+                <span class="grow ellipsis">{{ m.name }}</span>
+                <span class="loc num">{{ m.location || '未分配' }}</span>
+                <span class="when">{{ fmtAgo(m.lastAt) }}</span>
+              </li>
+            </template>
+          </AutoPager>
+          <ul v-else class="list"><li class="ok">全部物料都巡检到了</li></ul>
         </section>
 
         <section class="card blk chart-blk">
@@ -304,33 +312,37 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
         </section>
 
         <section class="card blk">
-          <h2>今日驳回 <span class="h-sub">被驳回的记录作废，等巡检员重交</span></h2>
+          <h2>今日驳回 <span class="h-sub">被驳回的记录作废，等巡检员重交</span><span v-if="pgText('rejected')" class="pg num">{{ pgText('rejected') }}</span></h2>
           <div class="row" style="align-items: baseline; gap: 12px">
             <p class="big num" :class="{ red: data.stats.rejected.today }">{{ data.stats.rejected.today }}<small> 条</small></p>
             <span v-if="data.stats.rejected.todayPending" class="tag red">其中 {{ data.stats.rejected.todayPending }} 条待重交</span>
             <span v-if="data.stats.rejected.open" class="tag">全部待重交 {{ data.stats.rejected.open }}</span>
           </div>
-          <ul class="list">
-            <li v-for="(p, i) in data.stats.rejected.latest.slice(0, 3)" :key="i" :title="p.reason">
-              <i class="dot" :class="p.status === 'rejected' ? 'rejected' : 'done'"></i>
-              <span class="rej-n ellipsis">{{ p.name }}</span>
-              <span class="loc">{{ p.userName }}</span>
-              <span class="grow ellipsis rej-why">{{ p.reason }}</span>
-            </li>
-            <li v-if="!data.stats.rejected.today" class="ok">今天没有驳回</li>
-          </ul>
+          <AutoPager v-if="data.stats.rejected.latest.length" class="list" :items="data.stats.rejected.latest" @info="pg.rejected = $event">
+            <template #default="{ item: p }">
+              <li :title="p.reason">
+                <i class="dot" :class="p.status === 'rejected' ? 'rejected' : 'done'"></i>
+                <span class="rej-n ellipsis">{{ p.name }}</span>
+                <span class="loc">{{ p.userName }}</span>
+                <span class="grow ellipsis rej-why">{{ p.reason }}</span>
+              </li>
+            </template>
+          </AutoPager>
+          <ul v-else class="list"><li class="ok">今天没有驳回</li></ul>
         </section>
 
         <section class="card blk">
-          <h2>数量变化最大 <span class="h-sub">近 7 天</span></h2>
-          <ul class="list">
-            <li v-for="m in data.stats.top.slice(0, 5)" :key="m.id">
-              <span class="grow ellipsis">{{ m.name }} <span class="loc num">{{ m.location }}</span></span>
-              <span class="num muted">{{ fmtQty(m.prevQty) }} → {{ fmtQty(m.qty) }}</span>
-              <b class="num delta" :class="m.delta > 0 ? 'up' : 'down'">{{ fmtDelta(m.delta) }}</b>
-            </li>
-            <li v-if="!data.stats.top.length" class="ok">近 7 天数量没有变化</li>
-          </ul>
+          <h2>数量变化最大 <span class="h-sub">近 7 天 · 变化 ≥ {{ data.changePct }}%</span><span v-if="pgText('top')" class="pg num">{{ pgText('top') }}</span></h2>
+          <AutoPager v-if="data.stats.top.length" class="list" :items="data.stats.top" @info="pg.top = $event">
+            <template #default="{ item: m }">
+              <li>
+                <span class="grow ellipsis">{{ m.name }} <span class="loc num">{{ m.location }}</span></span>
+                <span class="num muted">{{ fmtQty(m.prevQty) }} → {{ fmtQty(m.qty) }}</span>
+                <b class="num delta" :class="m.delta > 0 ? 'up' : 'down'" :title="`${fmtDelta(m.delta)} ${m.unit || ''}`">{{ m.pct == null ? '新增' : (m.delta > 0 ? '+' : '−') + fmtPct(m.pct) }}</b>
+              </li>
+            </template>
+          </AutoPager>
+          <ul v-else class="list"><li class="ok">近 7 天没有变化达到 {{ data.changePct }}% 的物料</li></ul>
         </section>
       </aside>
     </div>
@@ -547,6 +559,21 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+/* 今日进度内容固定，不分多余的高度 */
+.blk.fixed {
+  flex: none;
+}
+/* 翻页指示：标题右侧 */
+.pg {
+  float: right;
+  font-size: 11.5px;
+  color: var(--ink3);
+  background: var(--fill2);
+  border-radius: 999px;
+  padding: 0 7px;
 }
 .blk h2 {
   font-size: 12.5px;
@@ -637,7 +664,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
   text-align: right;
 }
 .delta {
-  width: 44px;
+  width: 52px;
   text-align: right;
   flex: none;
 }

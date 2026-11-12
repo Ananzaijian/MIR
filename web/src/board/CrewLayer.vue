@@ -24,6 +24,8 @@ crew.onChange = () => {
 
 const els = new Map();
 const setEl = (id, el) => (el ? els.set(id, el) : els.delete(id));
+const masks = new Map(); // id → <path>，挡在前面的货架轮廓
+const setMask = (id, el) => (el ? masks.set(id, el) : masks.delete(id));
 const restEl = ref(null);
 
 const serverNow = () => Date.now() + props.serverOffset;
@@ -58,7 +60,12 @@ function tick(now, dt) {
     el.style.display = '';
     el.setAttribute('transform', `translate(${f.px[0].toFixed(1)},${f.px[1].toFixed(1)})`);
     el.setAttribute('opacity', f.alpha.toFixed(2));
-    const body = el.firstElementChild;
+    const body = el.firstElementChild?.firstElementChild;
+    const mask = masks.get(f.id);
+    if (mask) {
+      const d = crew.occluders(f);
+      if (mask.getAttribute('d') !== d) mask.setAttribute('d', d);
+    }
     if (body) body.setAttribute('transform', isTop ? `rotate(${(((f.angS ?? Math.PI / 2) * 180) / Math.PI).toFixed(1)}) scale(${scale})` : f.flip ? 'scale(-1,1)' : '');
     const name = el.lastElementChild;
     if (name && isTop) name.setAttribute('transform', `translate(0,${(13 * scale + 10).toFixed(1)})`);
@@ -100,7 +107,16 @@ const seats = computed(() =>
       <rect v-for="(s, i) in seats" :key="i" :x="s.x - 8" :y="s.y - 8" width="16" height="8" rx="2.5" class="stool" />
     </g>
 
+    <defs>
+      <!-- 每个小人一个遮罩：白色是能看见的，黑色是被前面的货架挡住的 -->
+      <mask v-for="f in list" :id="`crew-occ-${f.id}`" :key="f.id" maskUnits="userSpaceOnUse" x="-300" y="-300" width="600" height="600">
+        <rect x="-300" y="-300" width="600" height="600" fill="#fff" />
+        <path :ref="(el) => setMask(f.id, el)" fill="#000" d="" />
+      </mask>
+    </defs>
+
     <g v-for="f in list" :key="f.id" :ref="(el) => setEl(f.id, el)" class="fig" :class="[f.pose, { off: !f.online, top }]" style="display: none">
+      <g :mask="`url(#crew-occ-${f.id})`">
       <g>
         <template v-if="top">
           <!-- 俯视：戴安全帽、穿深色工作马甲的巡检员。帽子是每人的颜色。头朝 +x 画，整组按前进方向旋转。不描白边 -->
@@ -149,6 +165,7 @@ const seats = computed(() =>
             </g>
           </template>
         </template>
+      </g>
       </g>
       <!-- 名字：侧视时在头顶（白色描边），俯视时在脚下的深色小标签里 -->
       <g :class="{ pill: top }" :transform="top ? 'translate(0,23)' : 'translate(0,-31)'">

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { materialStatus, shelfStatus, worstStatus } from '../../shared/rules.js';
+import { materialStatus, shelfStatus, worstStatus, bigChanges } from '../../shared/rules.js';
 import { parseLocation, computeShelves, normalizeLayout, locationCode } from '../../shared/layout.js';
 
 // ---------- 库位解析 ----------
@@ -63,4 +63,25 @@ test('货架状态取最严重的', () => {
   assert.equal(shelfStatus([done, idle, overdue], now), 'overdue');
   assert.equal(shelfStatus([done, idle, overdue, rejected], now), 'rejected');
   assert.equal(worstStatus(['empty', 'done']), 'done');
+});
+
+test('数量变化最大：按变化比例排，只列达到门槛的', () => {
+  const t = 1000;
+  const rows = [
+    { id: 1, prevQty: 2000, qty: 1900, lastAt: t }, // 差 100，只有 5%
+    { id: 2, prevQty: 5, qty: 0, lastAt: t }, // 缺货：100%
+    { id: 3, prevQty: 0, qty: 8, lastAt: t }, // 从无到有：排最前
+    { id: 4, prevQty: 100, qty: 130, lastAt: t }, // 正好 30%
+    { id: 5, prevQty: 10, qty: 13, lastAt: t }, // 也是 30%，但绝对数小，排在 4 后面
+    { id: 6, prevQty: 10, qty: 50, lastAt: 0 }, // 太早了
+    { id: 7, prevQty: null, qty: 50, lastAt: t }, // 第一次登记，没有上次
+    { id: 8, prevQty: 40, qty: 40, lastAt: t }, // 没变
+  ];
+  const out = bigChanges(rows, { since: 500, minPct: 30 });
+  assert.deepEqual(out.map((r) => r.id), [3, 2, 4, 5]);
+  assert.equal(out[0].pct, null);
+  assert.equal(out[1].pct, 100);
+  assert.equal(out[1].delta, -5);
+  assert.equal(out[2].pct, 30);
+  assert.deepEqual(bigChanges(rows, { since: 500, minPct: 1 }).map((r) => r.id), [3, 2, 4, 5, 1]);
 });

@@ -149,6 +149,7 @@ export function migrate() {
 export const DEFAULT_SETTINGS = {
   overdue_days: 7, // 看板：超过 N 天未巡检标橙（手机端同）
   photo_retain_days: 365, // 照片保留天数
+  change_pct: 30, // 看板“数量变化最大”：变化比例达到这么多（%）才列出
   board_title: '仓库物料巡检看板',
 };
 
