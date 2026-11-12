@@ -1,8 +1,8 @@
 // 登录，以及巡检员使用的接口。
 import crypto from 'node:crypto';
-import { db, verifyPassword, bad, HttpError, dayStart } from '../db.js';
+import { db, verifyPassword, bad, HttpError } from '../db.js';
 import { processPhoto, deletePhoto } from '../photos.js';
-import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, MATERIAL_COLS, MATERIAL_FROM, VALID } from '../service.js';
+import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
 import { locationTree } from '../warehouse.js';
 
 export function userFromRequest(req) {
@@ -56,10 +56,10 @@ export default async function api(app) {
       return { ok: true };
     });
 
-    // 楼层 → 货架 → 层
-    r.get('/tree', async () => locationTree());
+    // 楼层 → 货架 → 层，货架和货架层带状态（红色只算本人的待重交）
+    r.get('/tree', async (req) => locationTree(locationStatus(req.user.id).byLevel));
 
-    // 物料搜索 / 按货架层列出；附带上次数量和今天自己是否已登记
+    // 物料搜索 / 按货架层列出；附带状态、最近巡检人和时间（不给上次数量）
     r.get('/materials', async (req) => {
       const { q = '', levelId } = req.query;
       const where = ['m.deleted = 0'];
@@ -75,19 +75,17 @@ export default async function api(app) {
         args.push(like, like, like, like);
       }
       if (!levelId && !kw) return [];
+      const st = locationStatus(req.user.id).byMaterial;
       return db
-        .prepare(
-          `SELECT ${MATERIAL_COLS},
-            (SELECT it.qty FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
-             WHERE it.material_id = m.id AND ${VALID} ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1) AS lastQty,
-            (SELECT MAX(ins.submitted_at) FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
-             WHERE it.material_id = m.id AND ${VALID} AND ins.submitted_at >= ?) AS todayAt
-           FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`,
-        )
-        .all(dayStart(), ...args);
+        .prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`)
+        .all(...args)
+        .map((m) => {
+          const s = st.get(m.id) || {};
+          return { ...m, status: s.status || 'overdue', lastAt: s.lastAt ?? null, lastUser: s.lastUser ?? null, lastByMe: s.lastUserId === req.user.id, myRejected: s.myRejected || 0 };
+        });
     });
 
-    // 上传一张照片：当场处理并返回查重结果
+    // 上传一张照片：当场压缩、加水印
     r.post('/photos', async (req) => {
       const m = db.prepare('SELECT id, name FROM materials WHERE id = ? AND deleted = 0').get(Number(req.query.materialId));
       if (!m) throw bad('物料不存在');
@@ -121,6 +119,8 @@ export default async function api(app) {
       withdrawInspection(req.user, Number(req.params.id));
       return inspectionDetail(Number(req.params.id));
     });
+    // 被驳回的记录：列表和单条重交（不限当天）
+    r.get('/rejections/mine', async (req) => myRejections(req.user.id));
     r.post('/items/:id/resubmit', async (req) => resubmitItem(req.user, Number(req.params.id), req.body));
   });
 }

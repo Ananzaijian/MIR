@@ -1,49 +1,14 @@
-// 防作弊与状态聚合的纯函数，前后端共用。
+// 状态计算的纯函数和文案，手机端、看板、服务端共用。配色见 web/src/styles/base.css 里的 --st-* 和 .dot。
 
-/** 两个 64 位感知哈希（16 位十六进制字符串）的汉明距离 */
-export function hamming(a, b) {
-  let x = BigInt('0x' + a) ^ BigInt('0x' + b);
-  let n = 0;
-  while (x) {
-    x &= x - 1n;
-    n++;
-  }
-  return n;
-}
+export const STATUS = { EMPTY: 'empty', DONE: 'done', IDLE: 'idle', OVERDUE: 'overdue', REJECTED: 'rejected' };
+const SEVERITY = { empty: -1, done: 0, idle: 1, overdue: 2, rejected: 3 };
 
-export function popcount32(v) {
-  v = v - ((v >>> 1) & 0x55555555);
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
+/** 库位 / 物料状态的文案 */
+export const STATUS_TEXT = { done: '今日已巡检', idle: '今日未巡检', overdue: '超期未巡检', rejected: '有驳回待重交', empty: '未放物料' };
 
-/** 距离不超过阈值即判为相似 */
-export function isSimilar(a, b, threshold = 8) {
-  return hamming(a, b) <= threshold;
-}
-
-/**
- * 数量照抄判定。
- * items: [{ qty, prevQty }]，prevQty 为该物料上次登记的数量（没有则为 null）。
- * 条目数 ≥ minItems 且与上次完全相同的比例 ≥ ratio 时判为疑似。
- */
-export function detectCopy(items, ratio = 0.9, minItems = 5) {
-  const total = items.length;
-  const same = items.filter((i) => i.prevQty != null && Number(i.qty) === Number(i.prevQty)).length;
-  const rate = total ? same / total : 0;
-  return { total, same, rate, flagged: total >= minItems && rate >= ratio - 1e-9 };
-}
-
-/**
- * 非现场照片判定：读不到拍摄时间，或拍摄时间早于上传时间超过 N 分钟。
- */
-export function isOffsite(exifTime, uploadedAt, minutes = 10) {
-  if (!exifTime) return true;
-  return uploadedAt - exifTime > minutes * 60000;
-}
-
-export const STATUS = { EMPTY: 'empty', DONE: 'done', IDLE: 'idle', OVERDUE: 'overdue', PENDING: 'pending' };
-const SEVERITY = { empty: -1, done: 0, idle: 1, overdue: 2, pending: 3 };
+/** 单条记录的状态 */
+export const ITEM_STATUS = { NORMAL: 'normal', REJECTED: 'rejected', RESUBMITTED: 'resubmitted', COVERED: 'covered' };
+export const ITEM_STATUS_TEXT = { normal: '正常', rejected: '被驳回 · 待重交', resubmitted: '被驳回 · 已重交', covered: '被驳回 · 已由他人覆盖' };
 
 export function dayStart(ts) {
   const d = new Date(ts);
@@ -53,10 +18,11 @@ export function dayStart(ts) {
 
 /**
  * 单个物料的状态。
- * m: { lastAt: 最近一次有效巡检时间(ms)|null, pending: 待审核疑似记录数 }
+ * m: { lastAt: 最近一次有效巡检时间(ms)|null, rejected: 被驳回且还没重交、也没被覆盖的记录数 }
+ * 被驳回的记录不算有效巡检，所以 lastAt 里不含它们。
  */
 export function materialStatus(m, now, overdueDays = 7) {
-  if (m.pending > 0) return STATUS.PENDING;
+  if (m.rejected > 0) return STATUS.REJECTED;
   if (!m.lastAt) return STATUS.OVERDUE;
   const today = dayStart(now);
   if (m.lastAt >= today) return STATUS.DONE;
@@ -74,4 +40,12 @@ export function worstStatus(list) {
 /** 货架状态：各层所有物料中最严重的状态 */
 export function shelfStatus(materials, now, overdueDays = 7) {
   return worstStatus(materials.map((m) => materialStatus(m, now, overdueDays)));
+}
+
+/**
+ * 自动结案的判定：被驳回的记录之后，同一物料只要有一条更晚的有效记录，就算“已由他人覆盖”。
+ * rejectedSubmittedAt: 被驳回那条记录的提交时间；laterValidTimes: 该物料所有有效记录的提交时间。
+ */
+export function isCovered(rejectedSubmittedAt, validTimes) {
+  return validTimes.some((t) => t > rejectedSubmittedAt);
 }

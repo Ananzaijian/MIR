@@ -29,11 +29,11 @@
   --font: 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
   --num: 'SF Pro Display', 'Segoe UI Variable Display', 'Segoe UI', 'PingFang SC', sans-serif;
 
-  /* 货架状态色（看板） */
+  /* 库位状态色：看板和手机端共用，状态计算在 shared/rules.js */
   --st-idle: #d5dae1;
   --st-done: #6fc08f;
   --st-overdue: #f0b04a;
-  --st-pending: #e8695d;
+  --st-rejected: #e8695d;
   --st-empty: #ecebe8;
 
   /* Vant 主题 */
@@ -505,12 +505,38 @@ textarea {
 .dot.overdue {
   background: var(--st-overdue);
 }
-.dot.pending {
-  background: var(--st-pending);
+.dot.rejected {
+  background: var(--st-rejected);
 }
 .dot.empty {
   background: var(--st-empty);
   box-shadow: inset 0 0 0 1px var(--line2);
+}
+/* 草稿里已登记、还没提交 */
+.dot.draft {
+  background: var(--blue);
+}
+/* 状态色块（手机端的货架、货架层） */
+.st-block {
+  display: block;
+  background: var(--st-idle);
+  color: var(--ink);
+}
+.st-block.done {
+  background: var(--st-done);
+  color: #0d3d22;
+}
+.st-block.overdue {
+  background: var(--st-overdue);
+  color: #4a3000;
+}
+.st-block.rejected {
+  background: var(--st-rejected);
+  color: #fff;
+}
+.st-block.empty {
+  background: var(--st-empty);
+  color: var(--ink3);
 }
 .pager {
   display: flex;

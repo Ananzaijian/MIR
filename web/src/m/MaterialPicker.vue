@@ -1,10 +1,10 @@
 <script setup>
-// 选物料：搜索，或按 楼层 → 货架 → 层 逐级进入
+// 选物料：搜索，或按 楼层 → 货架 → 层 逐级进入。货架、货架层带状态色块，物料行带色点和最近巡检人。
 import { ref, watch, onMounted, computed } from 'vue';
 import { NavBar, Search, Tabs, Tab } from 'vant';
-import { api, fmtClock } from '@/api';
+import { api, fmtClock, fmtAgo, STATUS_TEXT } from '@/api';
 
-const props = defineProps({ taken: { type: Array, default: () => [] } }); // 草稿里已有的物料 id
+const props = defineProps({ taken: { type: Array, default: () => [] } }); // 草稿里已登记的物料 id
 const emit = defineEmits(['pick', 'cancel']);
 
 const tab = ref(Number(sessionStorage.getItem('mir_pick_tab') || 0));
@@ -102,6 +102,19 @@ const rows = computed(() => {
 });
 
 const isTaken = (m) => props.taken.includes(m.id);
+const LEGEND = [
+  ['done', '今日已巡检'],
+  ['idle', '今日未巡检'],
+  ['overdue', '超期未巡检'],
+  ['rejected', '我被驳回待重交'],
+];
+/** 物料行第三行：最近谁在什么时候巡检过 */
+function lastText(m) {
+  if (m.status === 'rejected') return `你有 ${m.myRejected} 条被驳回，待重交`;
+  if (!m.lastAt) return '从未巡检';
+  if (m.status === 'done') return `✓ ${m.lastUser} ${fmtClock(m.lastAt)}`;
+  return `${m.lastUser} · ${fmtAgo(m.lastAt)}`;
+}
 </script>
 
 <template>
@@ -118,13 +131,17 @@ const isTaken = (m) => props.taken.includes(m.id);
       <div class="seg floors">
         <button v-for="f in tree" :key="f.id" :class="{ on: floor?.id === f.id }" @click="pickFloor(f)">{{ f.name }}</button>
       </div>
+      <p class="legend">
+        <span v-for="[k, t] in LEGEND" :key="k"><i class="dot" :class="k"></i>{{ t }}</span>
+      </p>
 
       <template v-if="floor && !shelf">
         <p v-if="!floor.shelves.length" class="empty">这一层还没有货架</p>
         <div v-for="[letter, list] in rows" :key="letter" class="shelf-row">
           <p class="m-section">{{ letter }} 排</p>
           <div class="shelves">
-            <button v-for="s in list" :key="s.id" class="shelf" :class="{ none: !s.count }" @click="pickShelf(s)">
+            <button v-for="s in list" :key="s.id" class="shelf" :class="{ none: !s.count }" :aria-label="`${s.code}，${STATUS_TEXT[s.status]}`" @click="pickShelf(s)">
+              <i class="st-block" :class="s.status"></i>
               <b>{{ s.code }}</b>
               <span class="num">{{ s.count }} 种</span>
             </button>
@@ -135,10 +152,10 @@ const isTaken = (m) => props.taken.includes(m.id);
       <template v-else-if="shelf && !level">
         <button class="crumb" @click="up">‹ {{ floor.name }} · {{ shelf.code }}</button>
         <button v-for="l in [...shelf.levels].reverse()" :key="l.id" class="m-card tap lv" @click="openLevel(l)">
-          <span class="lv-n num">{{ l.level }}</span>
+          <span class="lv-n num st-block" :class="l.status">{{ l.level }}</span>
           <div class="grow">
             <p class="lv-t">第 {{ l.level }} 层</p>
-            <p class="muted small">{{ l.code }}</p>
+            <p class="muted small">{{ l.code }} · {{ l.count ? STATUS_TEXT[l.status] : '未放物料' }}</p>
           </div>
           <span class="muted small">{{ l.count ? `${l.count} 种物料` : '空' }} ›</span>
         </button>
@@ -149,12 +166,13 @@ const isTaken = (m) => props.taken.includes(m.id);
         <p v-if="!levelItems" class="empty">加载中…</p>
         <p v-else-if="!levelItems.length" class="empty">这一层没有物料</p>
         <button v-for="m in levelItems || []" :key="m.id" class="m-card tap mat" :disabled="isTaken(m)" @click="emit('pick', m)">
+          <i class="dot big" :class="isTaken(m) ? 'draft' : m.status"></i>
           <div class="grow">
             <p class="mat-n">{{ m.name }}</p>
             <p class="ink2 small ellipsis">{{ [m.spec, m.code].filter(Boolean).join(' · ') }}</p>
+            <p class="last small" :class="m.status">{{ lastText(m) }}</p>
           </div>
-          <span v-if="isTaken(m)" class="tag">本次已登记</span>
-          <span v-else-if="m.todayAt" class="tag green">今天 {{ fmtClock(m.todayAt) }} 已巡检</span>
+          <span v-if="isTaken(m)" class="tag blue">✓ 本次已登记</span>
         </button>
       </template>
     </div>
@@ -166,11 +184,13 @@ const isTaken = (m) => props.taken.includes(m.id);
         <p v-if="!q.trim()" class="empty">输入几个字试试，比如“螺栓”或“A03”</p>
         <p v-else-if="!results.length && !searching" class="empty">没找到“{{ q }}”</p>
         <button v-for="m in results" :key="m.id" class="m-card tap mat" :disabled="isTaken(m)" @click="emit('pick', m)">
+          <i class="dot big" :class="isTaken(m) ? 'draft' : m.status"></i>
           <div class="grow">
             <p class="mat-n">{{ m.name }}</p>
             <p class="ink2 small ellipsis">{{ [m.spec, m.code].filter(Boolean).join(' · ') }}</p>
+            <p class="last small" :class="m.status">{{ lastText(m) }}</p>
           </div>
-          <span v-if="isTaken(m)" class="tag">本次已登记</span>
+          <span v-if="isTaken(m)" class="tag blue">✓ 本次已登记</span>
           <span v-else class="tag warm">{{ m.location || '未分配' }}</span>
         </button>
       </div>
@@ -184,21 +204,44 @@ const isTaken = (m) => props.taken.includes(m.id);
   height: 34px;
   font-size: 15px;
 }
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px 2px 0;
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .shelves {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 .shelf {
+  position: relative;
+  overflow: hidden;
   border: 0;
   border-radius: 12px;
   background: var(--panel);
   box-shadow: 0 0 0 1px var(--line);
-  padding: 10px 4px;
+  padding: 15px 4px 9px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 1px;
+}
+/* 货架的状态色块：顶上一条 */
+.shelf .st-block {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 7px;
 }
 .shelf b {
   font-size: 16px;
@@ -232,22 +275,41 @@ const isTaken = (m) => props.taken.includes(m.id);
   text-align: left;
 }
 .mat:disabled {
-  opacity: 0.55;
+  opacity: 0.6;
 }
 .lv-n {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: var(--fill);
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
   font-size: 16px;
+  flex: none;
 }
 .lv-t,
 .mat-n {
   font-weight: 600;
   font-size: 15px;
+}
+.dot.big {
+  width: 11px;
+  height: 11px;
+  align-self: flex-start;
+  margin-top: 6px;
+}
+.last {
+  margin-top: 2px;
+  color: var(--ink3);
+}
+.last.done {
+  color: #17804a;
+}
+.last.overdue {
+  color: #a86c00;
+}
+.last.rejected {
+  color: #c2362b;
 }
 </style>

@@ -24,7 +24,7 @@ const NAV = [
   { to: '/admin/details', text: '巡检明细', icon: 'M5 6h14M5 12h14M5 18h9' },
   { to: '/admin/current', text: '当前数量', icon: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8' },
   { to: '/admin/stats', text: '人员统计', icon: 'M5 20V10M12 20V4M19 20v-7' },
-  { to: '/admin/review', text: '审核', icon: 'M5 12l4 4 10-10', badge: true },
+  { to: '/admin/rejections', text: '驳回记录', icon: 'M4 12a8 8 0 1 0 2.300-5.600M4 5v4h4', badge: true },
   { group: '基础资料' },
   { to: '/admin/materials', text: '物料', icon: 'M4 5h16v5H4zM4 14h16v5H4z' },
   { to: '/admin/layout', text: '仓库布局', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z' },
@@ -64,7 +64,7 @@ async function logout() {
           <RouterLink v-else :to="n.to" class="nav" active-class="on" :title="n.text">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="n.icon" /></svg>
             <span>{{ n.text }}</span>
-            <i v-if="n.badge && summary.pending" class="badge num">{{ summary.pending }}</i>
+            <i v-if="n.badge && summary.pending" class="badge num" :title="`${summary.pending} 条待重交`">{{ summary.pending }}</i>
           </RouterLink>
         </template>
       </nav>

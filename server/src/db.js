@@ -77,15 +77,61 @@ const MIGRATIONS = [
   CREATE INDEX idx_audit_at ON audit_logs(at);
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  // 2：去掉自动检测（查重、非现场、照抄），改为管理员手动驳回。
+  // 记录状态：normal 正常 / rejected 驳回待重交 / resubmitted 已重交 / covered 已由他人覆盖
+  `
+  CREATE TABLE inspection_items_new (
+    id INTEGER PRIMARY KEY, inspection_id INTEGER NOT NULL REFERENCES inspections(id) ON DELETE CASCADE,
+    material_id INTEGER NOT NULL REFERENCES materials(id), qty REAL NOT NULL, prev_qty REAL,
+    status TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal','rejected','resubmitted','covered')),
+    reject_reason TEXT, rejected_by INTEGER, rejected_at INTEGER,
+    resubmit_item_id INTEGER, closed_at INTEGER, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO inspection_items_new (id, inspection_id, material_id, qty, prev_qty, status, reject_reason, rejected_by, rejected_at, updated_at)
+    SELECT id, inspection_id, material_id, qty, prev_qty,
+      CASE WHEN review_status = 'rejected' THEN 'rejected' ELSE 'normal' END,
+      CASE WHEN review_status = 'rejected' THEN reject_reason END,
+      CASE WHEN review_status = 'rejected' THEN reviewed_by END,
+      CASE WHEN review_status = 'rejected' THEN COALESCE(reviewed_at, updated_at) END,
+      updated_at
+    FROM inspection_items;
+  DROP TABLE inspection_items;
+  ALTER TABLE inspection_items_new RENAME TO inspection_items;
+  CREATE INDEX idx_items_inspection ON inspection_items(inspection_id);
+  CREATE INDEX idx_items_material ON inspection_items(material_id);
+  CREATE INDEX idx_items_status ON inspection_items(status);
+  -- 已有更晚有效记录的驳回记录，直接结案
+  UPDATE inspection_items SET status = 'covered', closed_at = rejected_at
+    WHERE status = 'rejected' AND EXISTS (
+      SELECT 1 FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+      WHERE it.material_id = inspection_items.material_id AND ins.status = 'submitted' AND it.status = 'normal'
+        AND ins.submitted_at > (SELECT o.submitted_at FROM inspections o WHERE o.id = inspection_items.inspection_id));
+  ALTER TABLE inspections DROP COLUMN copy_flag;
+  ALTER TABLE inspections DROP COLUMN copy_same;
+  ALTER TABLE inspections DROP COLUMN copy_review;
+  ALTER TABLE inspections DROP COLUMN copy_reason;
+  ALTER TABLE photos DROP COLUMN phash;
+  ALTER TABLE photos DROP COLUMN exif_time;
+  ALTER TABLE photos DROP COLUMN similar_photo_id;
+  ALTER TABLE photos DROP COLUMN similar_dist;
+  ALTER TABLE photos DROP COLUMN offsite;
+  DELETE FROM settings WHERE key IN ('phash_threshold', 'offsite_minutes', 'copy_ratio', 'copy_min_items');
+  `,
 ];
 
 export function migrate() {
   const v = db.pragma('user_version', { simple: true });
-  for (let i = v; i < MIGRATIONS.length; i++) {
-    db.transaction(() => {
-      db.exec(MIGRATIONS[i]);
-      db.pragma(`user_version = ${i + 1}`);
-    })();
+  // 重建表时要先关掉外键，否则 DROP TABLE 会触发 ON DELETE（照片会和记录脱钩）
+  db.pragma('foreign_keys = OFF');
+  try {
+    for (let i = v; i < MIGRATIONS.length; i++) {
+      db.transaction(() => {
+        db.exec(MIGRATIONS[i]);
+        db.pragma(`user_version = ${i + 1}`);
+      })();
+    }
+  } finally {
+    db.pragma('foreign_keys = ON');
   }
   for (const [k, val] of Object.entries(DEFAULT_SETTINGS)) {
     db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(k, String(val));
@@ -99,11 +145,7 @@ export function migrate() {
 
 // ---------- 配置 ----------
 export const DEFAULT_SETTINGS = {
-  phash_threshold: 8, // 照片查重：汉明距离 ≤ 该值判为相似
-  offsite_minutes: 10, // 非现场：拍摄时间早于上传时间超过 N 分钟
-  copy_ratio: 0.9, // 数量照抄：相同比例
-  copy_min_items: 5, // 数量照抄：最少条目数
-  overdue_days: 7, // 看板：超过 N 天未巡检标橙
+  overdue_days: 7, // 看板：超过 N 天未巡检标橙（手机端同）
   photo_retain_days: 365, // 照片保留天数
   board_title: '仓库物料巡检看板',
 };

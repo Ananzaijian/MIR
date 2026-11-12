@@ -8,7 +8,7 @@ const page = ref(1);
 const data = ref(null);
 const open = ref(null);
 
-const ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', approve: '审核通过', reject: '驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
+const ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
 const ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '楼层布局', settings: '配置', photos: '照片', board_token: '看板链接' };
 
 async function load() {
@@ -35,7 +35,7 @@ const pretty = (s) => {
     <div class="page-head">
       <div>
         <h1>操作留痕</h1>
-        <p class="sub">提交、撤回、重新提交、审核和资料修改都会记在这里</p>
+        <p class="sub">提交、撤回、驳回、重交和资料修改都会记在这里</p>
       </div>
     </div>
     <div class="card">

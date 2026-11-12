@@ -1,6 +1,7 @@
 // 库位：按布局配置生成 / 更新货架和货架层。
 import { db, bad, HttpError } from './db.js';
 import { computeShelves, normalizeLayout, parseLocation } from '../../shared/layout.js';
+import { worstStatus } from '../../shared/rules.js';
 
 export function floorView(f) {
   return { id: f.id, name: f.name, sort: f.sort, layout: normalizeLayout(JSON.parse(f.layout)) };
@@ -95,8 +96,11 @@ export function resolveLocation(text) {
   return row.id;
 }
 
-/** 楼层 → 货架 → 层，带每层物料数（手机端逐级选择用） */
-export function locationTree() {
+/**
+ * 楼层 → 货架 → 层，带每层物料数（手机端逐级选择用）。
+ * levelStatus：Map(levelId → 状态)，传了就给货架层和货架带上状态，货架取各层里最严重的。
+ */
+export function locationTree(levelStatus) {
   const floors = db.prepare('SELECT id, name FROM floors ORDER BY sort, name').all();
   const shelves = db.prepare('SELECT id, floor_id, code FROM shelves ORDER BY row, idx').all();
   const levels = db
@@ -110,8 +114,8 @@ export function locationTree() {
   return floors.map((f) => ({
     ...f,
     shelves: (shBy.get(f.id) || []).map((s) => {
-      const lv = (lvBy.get(s.id) || []).map(({ id, level, code, count }) => ({ id, level, code, count }));
-      return { id: s.id, code: s.code, count: lv.reduce((a, b) => a + b.count, 0), levels: lv };
+      const lv = (lvBy.get(s.id) || []).map(({ id, level, code, count }) => ({ id, level, code, count, status: levelStatus?.get(id) || 'empty' }));
+      return { id: s.id, code: s.code, count: lv.reduce((a, b) => a + b.count, 0), status: worstStatus(lv.map((l) => l.status)), levels: lv };
     }),
   }));
 }

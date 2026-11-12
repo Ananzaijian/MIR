@@ -203,7 +203,7 @@ onMounted(() => window.addEventListener('resize', onResize));
 onUnmounted(() => window.removeEventListener('resize', onResize));
 
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
-const LEGEND = ['idle', 'done', 'overdue', 'pending'];
+const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 </script>
 
 <template>
@@ -237,7 +237,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
           <button v-if="floor" class="btn sm" @click="floorId = null">‹ 返回总览</button>
           <span class="grow"></span>
           <div class="legend">
-            <span v-for="k in LEGEND" :key="k"><i class="dot" :class="k"></i>{{ k === 'overdue' ? `超过 ${data.overdueDays} 天未巡检` : STATUS_TEXT[k] }}</span>
+            <span v-for="k in LEGEND" :key="k"><i class="dot" :class="k"></i>{{ k === 'overdue' ? `超过 ${data.overdueDays} 天未巡检` : k === 'rejected' ? '有驳回待重交（不限哪天）' : STATUS_TEXT[k] }}</span>
           </div>
         </div>
         <div class="stage-body">
@@ -292,21 +292,20 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
         </section>
 
         <section class="card blk">
-          <h2>待审核</h2>
-          <div class="row" style="align-items: baseline; gap: 14px">
-            <p class="big num" :class="{ red: data.stats.pending.total }">{{ data.stats.pending.total }}<small> 条</small></p>
-            <span class="tag red">疑似重复 {{ data.stats.pending.dup }}</span>
-            <span class="tag amber">非现场 {{ data.stats.pending.offsite }}</span>
-            <span v-if="data.stats.pending.copy" class="tag">数量照抄 {{ data.stats.pending.copy }}</span>
+          <h2>今日驳回 <span class="h-sub">被驳回的记录作废，等巡检员重交</span></h2>
+          <div class="row" style="align-items: baseline; gap: 12px">
+            <p class="big num" :class="{ red: data.stats.rejected.today }">{{ data.stats.rejected.today }}<small> 条</small></p>
+            <span v-if="data.stats.rejected.todayPending" class="tag red">其中 {{ data.stats.rejected.todayPending }} 条待重交</span>
+            <span v-if="data.stats.rejected.open" class="tag">全部待重交 {{ data.stats.rejected.open }}</span>
           </div>
           <ul class="list">
-            <li v-for="(p, i) in data.stats.pending.latest.slice(0, 3)" :key="i">
-              <i class="dot pending"></i>
-              <span class="grow ellipsis">{{ p.name }}</span>
+            <li v-for="(p, i) in data.stats.rejected.latest.slice(0, 3)" :key="i" :title="p.reason">
+              <i class="dot" :class="p.status === 'rejected' ? 'rejected' : 'done'"></i>
+              <span class="rej-n ellipsis">{{ p.name }}</span>
               <span class="loc">{{ p.userName }}</span>
-              <span class="when">{{ fmtAgo(p.at) }}</span>
+              <span class="grow ellipsis rej-why">{{ p.reason }}</span>
             </li>
-            <li v-if="!data.stats.pending.total" class="ok">没有待审核的记录</li>
+            <li v-if="!data.stats.rejected.today" class="ok">今天没有驳回</li>
           </ul>
         </section>
 
@@ -614,6 +613,15 @@ const LEGEND = ['idle', 'done', 'overdue', 'pending'];
   font-size: 12px;
   flex: none;
   width: 68px;
+  text-align: right;
+}
+.rej-n {
+  flex: 0 1 auto;
+  max-width: 40%;
+}
+.rej-why {
+  color: #a62c22;
+  font-size: 12px;
   text-align: right;
 }
 .delta {

@@ -26,9 +26,9 @@ const showCode = computed(() => (C / pz.unit.value) * pz.k.value >= 24);
 const on = (fn) => (ev) => props.zoomable && fn(ev);
 defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
 
-const FILL = { idle: 'var(--st-idle)', done: 'var(--st-done)', overdue: 'var(--st-overdue)', pending: 'var(--st-pending)', empty: 'var(--st-empty)' };
+const FILL = { idle: 'var(--st-idle)', done: 'var(--st-done)', overdue: 'var(--st-overdue)', rejected: 'var(--st-rejected)', empty: 'var(--st-empty)' };
 const fill = (s) => FILL[s.status] || 'var(--st-idle)';
-const dark = (s) => s.status === 'pending' || s.status === 'done';
+const dark = (s) => s.status === 'rejected' || s.status === 'done';
 </script>
 
 <template>

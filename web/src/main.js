@@ -11,6 +11,7 @@ const routes = [
   // 手机巡检端
   { path: '/m', component: () => import('./m/MHome.vue'), meta: { title: '物料巡检' } },
   { path: '/m/inspect', component: () => import('./m/MInspect.vue'), meta: { title: '巡检中' } },
+  { path: '/m/rejected', component: () => import('./m/MRejected.vue'), meta: { title: '被驳回的记录' } },
   { path: '/m/record/:id', component: () => import('./m/MRecord.vue'), meta: { title: '巡检记录' } },
 
   // 管理后台
@@ -23,7 +24,8 @@ const routes = [
       { path: 'details', component: () => import('./admin/Details.vue'), meta: { title: '巡检明细' } },
       { path: 'current', component: () => import('./admin/Current.vue'), meta: { title: '当前数量' } },
       { path: 'stats', component: () => import('./admin/UserStats.vue'), meta: { title: '人员统计' } },
-      { path: 'review', component: () => import('./admin/Review.vue'), meta: { title: '审核' } },
+      { path: 'rejections', component: () => import('./admin/Rejections.vue'), meta: { title: '驳回记录' } },
+      { path: 'review', redirect: '/admin/rejections' },
       { path: 'materials', component: () => import('./admin/Materials.vue'), meta: { title: '物料' } },
       { path: 'layout', component: () => import('./admin/LayoutEdit.vue'), meta: { title: '仓库布局' } },
       { path: 'users', component: () => import('./admin/Users.vue'), meta: { title: '人员' } },

@@ -71,6 +71,11 @@ async function logout() {
     </header>
 
     <div class="m-pad">
+      <!-- 驳回提醒条 -->
+      <RouterLink v-if="needFix" to="/m/rejected" class="alert" role="alert">
+        <span class="grow">你有 <b class="num">{{ needFix }}</b> 条记录被驳回，待重新提交</span>
+        <span>去处理 ›</span>
+      </RouterLink>
       <button class="hero" @click="start">
         <div class="grow">
           <p class="hero-title">{{ draftCount ? '继续巡检' : '开始巡检' }}</p>
@@ -84,10 +89,10 @@ async function logout() {
           <p class="muted small">今天已登记</p>
           <p class="kpi num">{{ todayCount }}<span> 条</span></p>
         </div>
-        <div class="m-card">
-          <p class="muted small">待重新提交</p>
+        <RouterLink to="/m/rejected" class="m-card tap kpi-link">
+          <p class="muted small">被驳回待重交 ›</p>
           <p class="kpi num" :class="{ warn: needFix }">{{ needFix }}<span> 条</span></p>
-        </div>
+        </RouterLink>
       </div>
 
       <p ref="listTop" class="m-section">我的巡检记录<span v-if="total"> · 共 {{ total }} 次</span></p>
@@ -104,9 +109,8 @@ async function logout() {
             <span v-if="r.status === 'withdrawn'" class="tag">已撤回</span>
             <span v-else-if="r.status === 'locked'" class="tag">已锁定</span>
             <span v-else class="tag green">已提交</span>
-            <span v-if="r.rejected && r.status !== 'withdrawn'" class="tag red">{{ r.rejected }} 条被驳回</span>
-            <span v-if="r.suspect && r.status !== 'withdrawn'" class="tag amber">{{ r.suspect }} 条待审核</span>
-            <span v-if="r.copyFlag && r.copyReview === 'pending'" class="tag amber">数量疑似照抄</span>
+            <span v-if="r.isResubmit" class="tag">驳回后重交</span>
+            <span v-if="r.rejected && r.status !== 'withdrawn'" class="tag red">{{ r.rejected }} 条被驳回，待重交</span>
           </p>
         </div>
         <span class="muted">›</span>
@@ -123,6 +127,26 @@ async function logout() {
   gap: 8px;
   padding-top: calc(22px + env(safe-area-inset-top));
   padding-bottom: 16px;
+}
+.alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 10px;
+  border-radius: 14px;
+  background: var(--red-soft);
+  color: #a62c22;
+  font-size: 14.5px;
+  text-decoration: none;
+}
+.alert:active {
+  opacity: 0.8;
+}
+.kpi-link {
+  display: block;
+  text-decoration: none;
+  color: inherit;
 }
 .hero {
   width: 100%;

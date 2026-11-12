@@ -37,7 +37,7 @@ async function exportXlsx() {
     <div class="page-head">
       <div>
         <h1>人员统计</h1>
-        <p class="sub">巡检次数 · 登记条数 · 存疑次数</p>
+        <p class="sub">巡检次数 · 登记条数 · 被驳回次数（按记录的提交日期统计）</p>
       </div>
       <div class="actions"><button class="btn" @click="exportXlsx">导出 Excel</button></div>
     </div>
@@ -45,8 +45,8 @@ async function exportXlsx() {
     <div class="kpi-row">
       <div class="card kpi-card"><p class="l">巡检次数</p><p class="v num">{{ sum('inspections') }}</p></div>
       <div class="card kpi-card"><p class="l">登记条数</p><p class="v num">{{ sum('items') }}</p></div>
-      <div class="card kpi-card"><p class="l">疑似重复</p><p class="v num">{{ sum('dup') }} <small>次</small></p></div>
-      <div class="card kpi-card"><p class="l">非现场照片</p><p class="v num">{{ sum('offsite') }} <small>次</small></p></div>
+      <div class="card kpi-card"><p class="l">被驳回</p><p class="v num">{{ sum('rejected') }} <small>次</small></p></div>
+      <div class="card kpi-card"><p class="l">其中待重交</p><p class="v num">{{ sum('pending') }} <small>条</small></p></div>
     </div>
 
     <div class="card">
@@ -60,7 +60,7 @@ async function exportXlsx() {
       <div class="table-wrap">
         <table class="table">
           <thead>
-            <tr><th>巡检员</th><th class="r">巡检次数</th><th style="width: 30%">登记条数</th><th class="r">疑似重复</th><th class="r">非现场</th><th class="r">数量照抄</th><th class="r">被驳回</th><th>最近巡检</th></tr>
+            <tr><th>巡检员</th><th class="r">巡检次数</th><th style="width: 30%">登记条数</th><th class="r">被驳回次数</th><th class="r">其中待重交</th><th>最近巡检</th></tr>
           </thead>
           <tbody>
             <tr v-for="r in rows || []" :key="r.id">
@@ -75,10 +75,8 @@ async function exportXlsx() {
                   <span class="num" style="width: 34px; text-align: right">{{ r.items }}</span>
                 </div>
               </td>
-              <td class="r num" :class="{ hot: r.dup }">{{ r.dup || '—' }}</td>
-              <td class="r num" :class="{ warm: r.offsite }">{{ r.offsite || '—' }}</td>
-              <td class="r num" :class="{ warm: r.copy }">{{ r.copy || '—' }}</td>
-              <td class="r num">{{ r.rejected || '—' }}</td>
+              <td class="r num" :class="{ warm: r.rejected }">{{ r.rejected || '—' }}</td>
+              <td class="r num" :class="{ hot: r.pending }">{{ r.pending || '—' }}</td>
               <td class="num" :class="{ muted: !r.lastAt }">{{ r.lastAt ? fmtAgo(r.lastAt) : '这段时间没有' }}</td>
             </tr>
           </tbody>

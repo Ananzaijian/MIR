@@ -1,4 +1,4 @@
-// 种子数据：两层示例仓库、约 320 种物料、10 个巡检员、近 30 天的模拟巡检（含疑似样本）。
+// 种子数据：两层示例仓库、约 320 种物料、10 个巡检员、近 30 天的模拟巡检（含几条被驳回的样本）。
 // 用法：npm run seed            数据库为空时写入
 //       npm run seed -- --reset 清空 data/ 后重新写入
 import fs from 'node:fs';
@@ -16,7 +16,7 @@ if (process.argv.includes('--reset')) {
 const { db, migrate, hashPassword, dayStart } = await import('./db.js');
 const { saveFloor } = await import('./warehouse.js');
 const { processPhoto } = await import('./photos.js');
-const { submitInspection } = await import('./service.js');
+const { submitInspection, rejectItems, resubmitItem, VALID } = await import('./service.js');
 
 migrate();
 if (db.prepare('SELECT 1 FROM materials LIMIT 1').get()) {
@@ -118,7 +118,7 @@ const materials = [];
 }
 
 // ---------- 模拟照片 ----------
-// 低分辨率随机色块放大成平滑纹理（保证哈希各不相同），再画几个“箱子”
+// 低分辨率随机色块放大成平滑纹理，再画几个“箱子”
 async function fakePhoto() {
   const w = 12, h = 9;
   const raw = Buffer.alloc(w * h * 3);
@@ -146,13 +146,12 @@ async function fakePhoto() {
 const DAYS = 30;
 const realNow = Date.now();
 const today = dayStart(realNow);
-const recent = []; // 留几张原图用来做“重复照片”样本
 const stale = new Set(materials.filter((m) => m.location.startsWith('2F-C')).map((m) => m.id)); // 这一排近 10 天没人巡检 → 橙色
 let cursor = 0;
 let photoCount = 0;
 let inspCount = 0;
 
-async function inspect(user, mats, at, opts = {}) {
+async function inspect(user, mats, at) {
   const items = [];
   let t = at - mats.length * 90000;
   for (const m of mats) {
@@ -160,21 +159,11 @@ async function inspect(user, mats, at, opts = {}) {
     const nPhotos = rnd() < 0.2 ? 2 : 1;
     const photoIds = [];
     for (let k = 0; k < nPhotos; k++) {
-      let buf;
-      let exifTime = t - 20000;
-      if (opts.dup && k === 0 && recent.length) {
-        buf = await sharp(pick(recent)).jpeg({ quality: 60 }).toBuffer(); // 翻拍旧照片
-      } else {
-        buf = await fakePhoto();
-        if (recent.length < 40) recent.push(buf);
-        else if (rnd() < 0.1) recent[ri(0, 39)] = buf;
-      }
-      if (opts.offsite && k === 0) exifTime = rnd() < 0.5 ? null : t - 3 * 3600000;
-      const p = await processPhoto(buf, { user, material: m, now: t, exifTime });
+      const p = await processPhoto(await fakePhoto(), { user, material: m, now: t });
       photoIds.push(p.id);
       photoCount++;
     }
-    if (!opts.copy && rnd() < 0.62) m.qty = Math.max(0, m.qty + ri(-12, 9));
+    if (rnd() < 0.62) m.qty = Math.max(0, m.qty + ri(-12, 9));
     items.push({ materialId: m.id, qty: m.qty, photoIds });
   }
   inspCount++;
@@ -201,39 +190,51 @@ for (let d = DAYS; d >= 0; d--) {
   for (const [i, u] of who.entries()) {
     let at = day + ri(8 * 60, 17 * 60) * 60000 + ri(0, 59000);
     if (isToday) at = Math.max(day + 60000 * (i + 1), realNow - (who.length - i) * 25 * 60000);
-    const opts = {};
-    if (d === 1 && i === 0) opts.dup = true; // 昨天：翻拍旧照片
-    if (isToday && i === 1) opts.dup = true;
-    if (d === 2 && i === 1) opts.offsite = true; // 前天：相册里的旧照片
-    if (isToday && i === 2) opts.offsite = true;
-    if (d === 12 && i === 0) opts.dup = true; // 更早的样本，后面标成已处理
-    if (d === 9 && i === 0) opts.offsite = true;
-    const copy = (d === 1 && i === 2) || (d === 15 && i === 1); // 数量全部照抄上次
-    const n = opts.dup || opts.offsite ? ri(2, 3) : copy ? 7 : ri(6, 11);
-    await inspect(u, nextMaterials(n, d > 10), at, { ...opts, copy });
-    // 同一次巡检里再补几条正常的
-    if (opts.dup || opts.offsite) await inspect(pick(users.filter((x) => x.id !== u.id)), nextMaterials(ri(5, 8), d > 10), Math.min(at + 600000, isToday ? realNow : at + 600000));
+    await inspect(u, nextMaterials(ri(6, 11), d > 10), at);
   }
   if (d % 5 === 0) console.log(`  还剩 ${d} 天 · 已生成 ${photoCount} 张照片`);
 }
 
-// 把较早的疑似样本标成已处理，给审核页的“已处理”留点数据
+// ---------- 被驳回的样本：待重交、已重交、已由他人覆盖 各几条 ----------
 const admin = db.prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`).get();
-const cutoff = today - 5 * 86400000;
-const old = db
-  .prepare(`SELECT it.id FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE it.review_status = 'suspect' AND ins.submitted_at < ? ORDER BY it.id`)
-  .all(cutoff);
-old.forEach((r, i) => {
-  if (i % 3 === 2) {
-    db.prepare(`UPDATE inspection_items SET review_status = 'rejected', reject_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`).run('照片与历史照片重复，请到现场重新拍摄', admin.id, cutoff + 3600000, r.id);
-  } else {
-    db.prepare(`UPDATE inspection_items SET review_status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?`).run(admin.id, cutoff + 3600000, r.id);
-  }
-});
-db.prepare(`UPDATE inspections SET copy_review = 'approved' WHERE copy_flag = 1 AND submitted_at < ?`).run(cutoff);
+const REASONS = ['照片看不清货架标签，请重拍', '照片里不是这种物料，请到现场核对', '数量和照片对不上，请重新清点', '照片太暗，看不出数量'];
+// 某个时间段里的有效记录；latest = 该物料之后有没有更晚的有效记录
+const sample = (from, to, latest, n) =>
+  db
+    .prepare(
+      `SELECT it.id, it.material_id AS materialId, m.name, ins.user_id AS userId, ins.submitted_at AS at
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN materials m ON m.id = it.material_id
+       WHERE ${VALID} AND ins.submitted_at >= ? AND ins.submitted_at < ? AND ${latest ? 'NOT' : ''} EXISTS (
+         SELECT 1 FROM inspection_items it2 JOIN inspections ins2 ON ins2.id = it2.inspection_id
+         WHERE it2.material_id = it.material_id AND ins2.status = 'submitted' AND it2.status = 'normal' AND ins2.submitted_at > ins.submitted_at)
+       ORDER BY it.id LIMIT ?`,
+    )
+    .all(from, to, n * 7)
+    .filter((_, i) => i % 7 === 0);
+
+// 已由他人覆盖：驳回时同一物料已经有更晚的有效记录，当场自动结案
+for (const [i, r] of sample(today - 9 * 86400000, today - 4 * 86400000, false, 3).entries()) {
+  rejectItems(admin, [r.id], REASONS[i % REASONS.length], Math.min(r.at + 86400000, realNow));
+}
+// 已重交：驳回后本人第二天重新清点、重新拍照
+for (const [i, r] of sample(today - 4 * 86400000, today - 86400000, true, 3).entries()) {
+  const user = users.find((u) => u.id === r.userId);
+  rejectItems(admin, [r.id], REASONS[(i + 1) % REASONS.length], r.at + 2 * 3600000);
+  const at = Math.min(r.at + 20 * 3600000, realNow - 3600000);
+  const p = await processPhoto(await fakePhoto(), { user, material: { id: r.materialId, name: r.name }, now: at });
+  const m = materials.find((x) => x.id === r.materialId);
+  resubmitItem(user, r.id, { qty: Math.max(0, m.qty + ri(-3, 3)), photoIds: [p.id] }, at);
+  photoCount++;
+}
+// 待重交：昨天和今天的记录，今天刚被驳回
+for (const [i, r] of sample(today - 86400000, realNow + 1, true, 5).entries()) {
+  rejectItems(admin, [r.id], REASONS[(i + 2) % REASONS.length], Math.max(r.at + 60000, realNow - (i + 1) * 9 * 60000));
+}
 db.prepare('DELETE FROM audit_logs').run();
 
 const c = (sql) => db.prepare(sql).get().n;
 console.log(`\n完成：${c('SELECT COUNT(*) n FROM materials')} 种物料 · ${users.length} 个巡检员 · ${inspCount} 次巡检 · ${photoCount} 张照片`);
-console.log(`待审核：${c(`SELECT COUNT(*) n FROM inspection_items WHERE review_status = 'suspect'`)} 条疑似记录，${c(`SELECT COUNT(*) n FROM inspections WHERE copy_review = 'pending'`)} 次数量疑似照抄`);
+console.log(
+  `驳回样本：待重交 ${c(`SELECT COUNT(*) n FROM inspection_items WHERE status = 'rejected'`)} 条，已重交 ${c(`SELECT COUNT(*) n FROM inspection_items WHERE status = 'resubmitted'`)} 条，已由他人覆盖 ${c(`SELECT COUNT(*) n FROM inspection_items WHERE status = 'covered'`)} 条`,
+);
 console.log('\n账号：管理员 admin / admin123；巡检员 insp01～insp10 / 123456');

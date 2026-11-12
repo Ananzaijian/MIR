@@ -27,7 +27,7 @@ const COLORS = {
   idle: ['#dde1e7', '#c9ced6', '#b9bfc8'],
   done: ['#86cda1', '#6fbd8d', '#5eab7c'],
   overdue: ['#f5c26b', '#ecae49', '#dc9c36'],
-  pending: ['#ee8479', '#e5695d', '#d4574c'],
+  rejected: ['#ee8479', '#e5695d', '#d4574c'],
   empty: ['#f1f0ee', '#e6e5e2', '#dbdad6'],
 };
 
@@ -178,7 +178,7 @@ const scene = computed(() => {
       return { type: o.type, d: pts([P(o.x + 0.08, o.y + 0.08), P(o.x + o.w - 0.08, o.y + 0.08), P(o.x + o.w - 0.08, o.y + o.h - 0.08), P(o.x + 0.08, o.y + o.h - 0.08)]) };
     });
 
-    const counts = { pending: 0, overdue: 0, done: 0, idle: 0 };
+    const counts = { rejected: 0, overdue: 0, done: 0, idle: 0 };
     for (const s of f.shelves) if (counts[s.status] != null) counts[s.status]++;
 
     const left = pl.labelSide === 'L';
@@ -258,7 +258,7 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
           <text class="fname" x="0" y="-8">{{ fl.f.name }}</text>
           <text class="fsub" x="0" y="11">{{ fl.f.shelves.length }} 个货架</text>
           <text class="fsub" x="0" y="28">
-            <tspan v-if="fl.counts.pending" fill="#d4574c">● {{ fl.counts.pending }}&#160;&#160;</tspan>
+            <tspan v-if="fl.counts.rejected" fill="#d4574c">● {{ fl.counts.rejected }}&#160;&#160;</tspan>
             <tspan v-if="fl.counts.overdue" fill="#dc9c36">● {{ fl.counts.overdue }}&#160;&#160;</tspan>
             <tspan fill="#5eab7c">● {{ fl.counts.done }}</tspan>
           </text>

@@ -1,8 +1,8 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NavBar, showConfirmDialog, showToast, showImagePreview, showDialog } from 'vant';
-import { api, fmtAgo, fmtQty, REVIEW_TEXT, REVIEW_TAG } from '@/api';
+import { api, fmtAgo, fmtQty, REJECT_TEXT, REJECT_TAG } from '@/api';
 import { draft, startDraft, reloadDraft } from './draft';
 import ItemForm from './ItemForm.vue';
 
@@ -16,13 +16,23 @@ reloadDraft();
 async function load() {
   try {
     rec.value = await api.get(`/api/inspections/${route.params.id}`);
+    error.value = '';
   } catch (e) {
     error.value = e.message;
   }
 }
 onMounted(load);
+// 从“已重交”跳到新记录时，路由只换了 id
+watch(
+  () => route.params.id,
+  (id) => {
+    if (!id) return;
+    rec.value = null;
+    load();
+  },
+);
 
-const rejected = computed(() => rec.value?.items.filter((i) => i.reviewStatus === 'rejected').length || 0);
+const rejected = computed(() => rec.value?.items.filter((i) => i.status === 'rejected').length || 0);
 
 async function withdraw() {
   try {
@@ -57,14 +67,15 @@ async function reedit() {
   router.push('/m/inspect');
 }
 
-function fix(it) {
-  fixing.value = it;
-}
 async function onFix({ qty, photos }) {
   try {
     await api.post(`/api/items/${fixing.value.id}/resubmit`, { qty, photoIds: photos.map((p) => p.id) });
   } catch (e) {
-    showDialog({ title: '提交失败', message: e.message });
+    await showDialog({ title: '重交失败', message: e.message }).catch(() => {});
+    if (e.status === 400) {
+      fixing.value = null;
+      load();
+    }
     return;
   }
   fixing.value = null;
@@ -80,8 +91,9 @@ function preview(it, i) {
 <template>
   <ItemForm
     v-if="fixing"
+    title="重新清点"
     :material="{ id: fixing.materialId, code: fixing.code, name: fixing.name, spec: fixing.spec, unit: fixing.unit, location: fixing.location }"
-    :note="`驳回原因：${fixing.rejectReason || '未填写'}。请重新清点并拍照。`"
+    :note="`驳回原因：${fixing.rejectReason || '未填写'}\n请到现场重新清点、重新拍照。`"
     save-text="重新提交"
     @save="onFix"
     @cancel="fixing = null"
@@ -100,11 +112,8 @@ function preview(it, i) {
             <span v-else class="tag green">已提交</span>
           </div>
           <p class="muted small">共 {{ rec.items.length }} 条{{ rejected ? ` · ${rejected} 条被驳回，需要重新提交` : '' }}</p>
-          <p v-if="rec.copyFlag && rec.copyReview === 'pending'" class="hint amber">
-            {{ rec.copySame }}/{{ rec.items.length }} 条数量与上次完全相同，已标记为“数量疑似照抄”，等待管理员确认。
-          </p>
-          <p v-else-if="rec.copyFlag && rec.copyReview === 'rejected'" class="hint red">数量疑似照抄，已被驳回：{{ rec.copyReason }}</p>
           <p v-if="rec.status === 'withdrawn'" class="hint">这次巡检已撤回，记录不生效。{{ rec.canResubmit ? '今天之内可以修改后重新提交。' : '' }}</p>
+          <p v-else-if="rec.withdrawBlock" class="hint">{{ rec.withdrawBlock }}。</p>
         </div>
 
         <p class="m-section">明细</p>
@@ -114,20 +123,21 @@ function preview(it, i) {
               <p class="name">{{ it.name }}</p>
               <p class="muted small">{{ it.location }} · {{ it.spec }}</p>
             </div>
-            <p class="qty num">{{ fmtQty(it.qty) }}<span> {{ it.unit }}</span></p>
+            <p class="qty num" :class="{ void: it.status !== 'normal' }">{{ fmtQty(it.qty) }}<span> {{ it.unit }}</span></p>
           </div>
           <div class="row wrap" style="margin-top: 8px">
             <img v-for="(p, i) in it.photos.filter((p) => p.thumb)" :key="p.id" class="m-thumb" :src="p.thumb" alt="现场照片" @click="preview(it, i)" />
             <span v-if="it.photos.some((p) => p.purged)" class="muted small">照片已过期清理</span>
           </div>
-          <div class="row wrap" style="margin-top: 8px; gap: 6px">
-            <span v-if="it.reviewStatus !== 'normal'" class="tag" :class="REVIEW_TAG[it.reviewStatus]">{{ REVIEW_TEXT[it.reviewStatus] }}</span>
-            <span v-if="it.flagDup" class="tag">疑似重复</span>
-            <span v-if="it.flagOffsite" class="tag">非现场照片</span>
+          <div v-if="it.status !== 'normal' || it.resubmitOf" class="row wrap" style="margin-top: 8px; gap: 6px">
+            <span v-if="it.status !== 'normal'" class="tag" :class="REJECT_TAG[it.status]">被驳回 · {{ REJECT_TEXT[it.status] }}</span>
+            <span v-if="it.resubmitOf" class="tag">驳回后重交的记录</span>
           </div>
-          <template v-if="it.reviewStatus === 'rejected'">
+          <template v-if="it.status !== 'normal'">
             <p class="hint red">驳回原因：{{ it.rejectReason || '未填写' }}</p>
-            <button v-if="rec.status !== 'withdrawn'" class="m-btn primary slim" style="margin-top: 10px" @click="fix(it)">重新清点并提交</button>
+            <button v-if="it.status === 'rejected' && rec.status !== 'withdrawn'" class="m-btn primary slim" style="margin-top: 10px" @click="fixing = it">重新清点并提交</button>
+            <RouterLink v-else-if="it.status === 'resubmitted' && it.resubmitInspectionId" class="link" :to="`/m/record/${it.resubmitInspectionId}`">看重交后的记录 ›</RouterLink>
+            <p v-else-if="it.status === 'covered'" class="muted small" style="margin-top: 8px">之后已经有人巡检过这种物料，这条不用重交了。</p>
           </template>
         </div>
       </template>
@@ -162,6 +172,10 @@ function preview(it, i) {
   font-weight: 400;
   color: var(--ink3);
 }
+.qty.void {
+  text-decoration: line-through;
+  color: var(--ink3);
+}
 .hint {
   margin-top: 10px;
   padding: 8px 10px;
@@ -170,12 +184,15 @@ function preview(it, i) {
   font-size: 13px;
   color: var(--ink2);
 }
-.hint.amber {
-  background: var(--amber-soft);
-  color: #8a5900;
-}
 .hint.red {
   background: var(--red-soft);
   color: #a62c22;
+}
+.link {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 </style>

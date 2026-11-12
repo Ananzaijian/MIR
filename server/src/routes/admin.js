@@ -1,10 +1,11 @@
-// 管理员接口：账号、库位、物料、审核、汇总、配置。
+// 管理员接口：账号、库位、物料、驳回、汇总、配置。
 import ExcelJS from 'exceljs';
 import crypto from 'node:crypto';
 import { db, audit, bad, HttpError, hashPassword, getSettings, setSetting, DEFAULT_SETTINGS, parseDay, fmtTime, dayStart } from '../db.js';
 import { needAdmin } from './api.js';
 import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView } from '../warehouse.js';
-import { MATERIAL_COLS, MATERIAL_FROM, currentRows, itemPhotos } from '../service.js';
+import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, rejectItems, unrejectItem } from '../service.js';
+import { ITEM_STATUS_TEXT } from '../../../shared/rules.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 
 // ---------- Excel ----------
@@ -31,8 +32,6 @@ const MATERIAL_XLSX = [
   { header: '库位', key: 'location', width: 14 },
   { header: '备注', key: 'remark', width: 24 },
 ];
-
-const STATUS_TEXT = { normal: '正常', suspect: '待审核', rejected: '已驳回', approved: '已通过' };
 
 function materialInput(b) {
   const code = String(b.code ?? '').trim();
@@ -225,6 +224,8 @@ export default async function admin(app) {
     // 有巡检记录的物料只做标记删除，保住历史
     if (db.prepare('SELECT 1 FROM inspection_items WHERE material_id = ? LIMIT 1').get(id)) {
       db.prepare('UPDATE materials SET deleted = 1, shelf_level_id = NULL WHERE id = ?').run(id);
+      // 物料没了，还没重交的驳回记录也就不用重交了
+      db.prepare(`UPDATE inspection_items SET status = 'covered', closed_at = ?, updated_at = ? WHERE material_id = ? AND status = 'rejected'`).run(Date.now(), Date.now(), id);
     } else {
       db.prepare('UPDATE photos SET material_id = NULL WHERE material_id = ?').run(id);
       db.prepare('DELETE FROM materials WHERE id = ?').run(id);
@@ -289,70 +290,101 @@ export default async function admin(app) {
     return { ok: true, created, updated };
   });
 
-  // ================= 审核 =================
-  app.get('/review', async (req) => {
-    const done = req.query.tab === 'done';
-    const items = db
-      .prepare(
-        `SELECT it.id, it.inspection_id AS inspectionId, it.qty, it.prev_qty AS prevQty, it.review_status AS reviewStatus,
-                it.flag_dup AS flagDup, it.flag_offsite AS flagOffsite, it.reject_reason AS rejectReason, it.reviewed_at AS reviewedAt,
-                ins.submitted_at AS submittedAt, u.name AS userName, r.name AS reviewerName,
-                m.code, m.name, m.spec, m.unit, sl.code AS location
-         FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
-         JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
-         LEFT JOIN users r ON r.id = it.reviewed_by
-         WHERE ins.status = 'submitted' AND ${done ? `it.reviewed_at IS NOT NULL` : `it.review_status = 'suspect'`}
-         ORDER BY ${done ? 'it.reviewed_at' : 'ins.submitted_at'} DESC LIMIT 200`,
-      )
-      .all()
-      .map((it) => ({ ...it, flagDup: !!it.flagDup, flagOffsite: !!it.flagOffsite, photos: itemPhotos(it.id) }));
-    const inspections = db
-      .prepare(
-        `SELECT ins.id, ins.submitted_at AS submittedAt, ins.copy_same AS copySame, ins.copy_review AS copyReview, ins.copy_reason AS copyReason,
-                u.name AS userName, (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id) AS count
-         FROM inspections ins JOIN users u ON u.id = ins.user_id
-         WHERE ins.status = 'submitted' AND ins.copy_flag = 1 AND ins.copy_review ${done ? `!= 'pending'` : `= 'pending'`}
-         ORDER BY ins.submitted_at DESC LIMIT 100`,
-      )
-      .all();
-    return { items, inspections };
-  });
+  // ================= 驳回 =================
+  // 驳回单条或批量驳回，必须填原因
+  app.post('/items/reject', async (req) => rejectItems(req.user, req.body?.ids, req.body?.reason));
+  // 撤销驳回（只限还没重交的）
+  app.post('/items/:id/unreject', async (req) => unrejectItem(req.user, Number(req.params.id)));
 
-  app.post('/review/item/:id', async (req) => {
-    const id = Number(req.params.id);
-    const { action, reason } = req.body || {};
-    const it = db.prepare('SELECT * FROM inspection_items WHERE id = ?').get(id);
-    if (!it) throw new HttpError(404, '记录不存在');
-    if (it.review_status !== 'suspect') throw bad('这条记录已经处理过了');
-    if (action === 'approve') {
-      db.prepare(`UPDATE inspection_items SET review_status = 'approved', reject_reason = NULL, reviewed_by = ?, reviewed_at = ? WHERE id = ?`).run(req.user.id, Date.now(), id);
-    } else if (action === 'reject') {
-      const why = String(reason || '').trim();
-      if (!why) throw bad('请填写驳回原因');
-      db.prepare(`UPDATE inspection_items SET review_status = 'rejected', reject_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`).run(why, req.user.id, Date.now(), id);
-    } else throw bad('未知操作');
-    audit(req.user.id, action, 'item', id, { reason: reason || null });
-    return { ok: true };
-  });
+  // 驳回记录：待重交 / 已重交 / 已由他人覆盖
+  app.get('/rejections', async (req, reply) => {
+    const q = req.query;
+    const { from, to } = range(q);
+    const where = [`ins.status = 'submitted'`, `it.status != 'normal'`, 'it.rejected_at >= ?', 'it.rejected_at < ?'];
+    const args = [from, to];
+    const state = { pending: 'rejected', resubmitted: 'resubmitted', covered: 'covered' }[q.state];
+    if (state) {
+      where.push('it.status = ?');
+      args.push(state);
+    }
+    if (q.userId) {
+      where.push('ins.user_id = ?');
+      args.push(Number(q.userId));
+    }
+    const kw = String(q.q || '').trim();
+    if (kw) {
+      const like = `%${kw.replace(/[%_]/g, '')}%`;
+      where.push('(m.code LIKE ? OR m.name LIKE ? OR sl.code LIKE ? OR it.reject_reason LIKE ?)');
+      args.push(like, like, like, like);
+    }
+    const base = `FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
+      JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
+      LEFT JOIN users r ON r.id = it.rejected_by WHERE ${where.join(' AND ')}`;
+    const cols = `it.id, it.inspection_id AS inspectionId, it.material_id AS materialId, it.qty, it.status, it.reject_reason AS rejectReason,
+      it.rejected_at AS rejectedAt, it.closed_at AS closedAt, it.resubmit_item_id AS resubmitItemId, ins.submitted_at AS submittedAt,
+      u.name AS userName, r.name AS rejecterName, m.code, m.name, m.spec, m.unit, sl.code AS location`;
+    const order = 'ORDER BY it.rejected_at DESC, it.id DESC';
+    const recCols = `it.id, it.qty, it.status, ins.submitted_at AS at, u.name AS userName
+      FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id`;
+    const byId = db.prepare(`SELECT ${recCols} WHERE it.id = ?`);
+    const cover = db.prepare(`SELECT ${recCols} WHERE it.material_id = ? AND ${VALID} AND ins.submitted_at > ? ORDER BY ins.submitted_at, it.id LIMIT 1`);
+    // 重交后的新记录，或者覆盖它的那条记录
+    const next = (r) => (r.status === 'resubmitted' ? byId.get(r.resubmitItemId) : r.status === 'covered' ? cover.get(r.materialId, r.submittedAt) : null) || null;
 
-  app.post('/review/inspection/:id', async (req) => {
-    const id = Number(req.params.id);
-    const { action, reason } = req.body || {};
-    const ins = db.prepare('SELECT * FROM inspections WHERE id = ?').get(id);
-    if (!ins || !ins.copy_flag) throw new HttpError(404, '巡检不存在');
-    if (ins.copy_review !== 'pending') throw bad('这次巡检已经处理过了');
-    if (action === 'approve') {
-      db.prepare(`UPDATE inspections SET copy_review = 'approved' WHERE id = ?`).run(id);
-    } else if (action === 'reject') {
-      const why = String(reason || '').trim();
-      if (!why) throw bad('请填写驳回原因');
-      db.transaction(() => {
-        db.prepare(`UPDATE inspections SET copy_review = 'rejected', copy_reason = ? WHERE id = ?`).run(why, id);
-        db.prepare(`UPDATE inspection_items SET review_status = 'rejected', reject_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE inspection_id = ?`).run(`数量疑似照抄：${why}`, req.user.id, Date.now(), id);
-      })();
-    } else throw bad('未知操作');
-    audit(req.user.id, action, 'inspection', id, { reason: reason || null, kind: 'copy' });
-    return { ok: true };
+    if (q.export === '1') {
+      const rows = db.prepare(`SELECT ${cols} ${base} ${order} LIMIT 100000`).all(...args);
+      return sendXlsx(
+        reply,
+        '驳回记录.xlsx',
+        '驳回记录',
+        [
+          { header: '驳回时间', key: 'rejTime', width: 18 },
+          { header: '巡检人', key: 'userName', width: 10 },
+          { header: '编码', key: 'code', width: 14 },
+          { header: '名称', key: 'name', width: 22 },
+          { header: '规格型号', key: 'spec', width: 20 },
+          { header: '库位', key: 'location', width: 12 },
+          { header: '原记录时间', key: 'time', width: 18 },
+          { header: '原数量', key: 'qty', width: 10 },
+          { header: '单位', key: 'unit', width: 8 },
+          { header: '驳回原因', key: 'rejectReason', width: 30 },
+          { header: '驳回人', key: 'rejecterName', width: 10 },
+          { header: '状态', key: 'state', width: 16 },
+          { header: '新记录时间', key: 'nextTime', width: 18 },
+          { header: '新记录登记人', key: 'nextUser', width: 13 },
+          { header: '新记录数量', key: 'nextQty', width: 11 },
+        ],
+        rows.map((r) => {
+          const n = next(r);
+          return {
+            ...r,
+            rejTime: fmtTime(r.rejectedAt),
+            time: fmtTime(r.submittedAt),
+            state: { rejected: '待重交', resubmitted: '已重交', covered: '已由他人覆盖' }[r.status],
+            nextTime: n ? fmtTime(n.at) : '',
+            nextUser: n?.userName || '',
+            nextQty: n?.qty ?? null,
+          };
+        }),
+      );
+    }
+    const size = Math.min(200, Number(q.size) || 30);
+    const page = Math.max(1, Number(q.page) || 1);
+    const total = db.prepare(`SELECT COUNT(*) AS n ${base}`).get(...args).n;
+    const counts = Object.fromEntries(
+      db
+        .prepare(`SELECT it.status AS s, COUNT(*) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND it.status != 'normal' GROUP BY it.status`)
+        .all()
+        .map((r) => [r.s, r.n]),
+    );
+    const rows = db
+      .prepare(`SELECT ${cols} ${base} ${order} LIMIT ? OFFSET ?`)
+      .all(...args, size, (page - 1) * size)
+      .map((r) => {
+        const n = next(r);
+        return { ...r, photos: itemPhotos(r.id), next: n && { ...n, photos: itemPhotos(n.id) } };
+      });
+    return { total, rows, counts: { pending: counts.rejected || 0, resubmitted: counts.resubmitted || 0, covered: counts.covered || 0 } };
   });
 
   // ================= 汇总 =================
@@ -372,12 +404,13 @@ export default async function admin(app) {
       where.push('(m.code LIKE ? OR m.name LIKE ? OR sl.code LIKE ?)');
       args.push(like, like, like);
     }
-    if (q.flag === '1') where.push(`(it.flag_dup = 1 OR it.flag_offsite = 1 OR it.review_status != 'normal')`);
+    if (q.status === 'normal') where.push(`it.status = 'normal'`);
+    else if (q.status === 'rejected') where.push(`it.status != 'normal'`);
     const base = `FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
       JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id WHERE ${where.join(' AND ')}`;
     const cols = `it.id, it.inspection_id AS inspectionId, ins.submitted_at AS submittedAt, u.name AS userName, m.code, m.name, m.spec, m.unit,
-      sl.code AS location, it.qty, it.prev_qty AS prevQty, it.review_status AS reviewStatus, it.flag_dup AS flagDup, it.flag_offsite AS flagOffsite,
-      it.reject_reason AS rejectReason, ins.copy_flag AS copyFlag`;
+      sl.code AS location, it.qty, it.prev_qty AS prevQty, it.status, it.reject_reason AS rejectReason, it.rejected_at AS rejectedAt,
+      (SELECT o.id FROM inspection_items o WHERE o.resubmit_item_id = it.id) AS resubmitOf`;
     const order = 'ORDER BY ins.submitted_at DESC, it.id DESC';
     if (q.export === '1') {
       const rows = db.prepare(`SELECT ${cols} ${base} ${order} LIMIT 100000`).all(...args);
@@ -396,20 +429,16 @@ export default async function admin(app) {
           { header: '单位', key: 'unit', width: 8 },
           { header: '上次数量', key: 'prevQty', width: 10 },
           { header: '变化', key: 'delta', width: 10 },
-          { header: '审核状态', key: 'status', width: 10 },
-          { header: '疑似重复', key: 'dup', width: 10 },
-          { header: '非现场照片', key: 'offsite', width: 11 },
-          { header: '数量疑似照抄', key: 'copy', width: 13 },
-          { header: '驳回原因', key: 'rejectReason', width: 24 },
+          { header: '状态', key: 'statusText', width: 22 },
+          { header: '驳回原因', key: 'rejectReason', width: 30 },
+          { header: '备注', key: 'note', width: 14 },
         ],
         rows.map((r) => ({
           ...r,
           time: fmtTime(r.submittedAt),
           delta: r.prevQty != null ? r.qty - r.prevQty : null,
-          status: STATUS_TEXT[r.reviewStatus],
-          dup: r.flagDup ? '是' : '',
-          offsite: r.flagOffsite ? '是' : '',
-          copy: r.copyFlag ? '是' : '',
+          statusText: ITEM_STATUS_TEXT[r.status],
+          note: r.resubmitOf ? '驳回后重交' : '',
         })),
       );
     }
@@ -419,7 +448,7 @@ export default async function admin(app) {
     const rows = db
       .prepare(`SELECT ${cols} ${base} ${order} LIMIT ? OFFSET ?`)
       .all(...args, size, (page - 1) * size)
-      .map((r) => ({ ...r, flagDup: !!r.flagDup, flagOffsite: !!r.flagOffsite, copyFlag: !!r.copyFlag, photos: itemPhotos(r.id) }));
+      .map((r) => ({ ...r, photos: itemPhotos(r.id) }));
     return { total, rows };
   });
 
@@ -455,16 +484,14 @@ export default async function admin(app) {
       .prepare(
         `SELECT u.id, u.username, u.name, u.enabled,
            COUNT(DISTINCT ins.id) AS inspections, COUNT(it.id) AS items,
-           COALESCE(SUM(it.flag_dup), 0) AS dup, COALESCE(SUM(it.flag_offsite), 0) AS offsite,
-           COALESCE(SUM(it.review_status = 'rejected'), 0) AS rejected,
-           (SELECT COUNT(*) FROM inspections c WHERE c.user_id = u.id AND c.status = 'submitted' AND c.copy_flag = 1 AND c.submitted_at >= ? AND c.submitted_at < ?) AS copy,
+           COALESCE(SUM(it.status != 'normal'), 0) AS rejected, COALESCE(SUM(it.status = 'rejected'), 0) AS pending,
            MAX(ins.submitted_at) AS lastAt
          FROM users u
          LEFT JOIN inspections ins ON ins.user_id = u.id AND ins.status = 'submitted' AND ins.submitted_at >= ? AND ins.submitted_at < ?
          LEFT JOIN inspection_items it ON it.inspection_id = ins.id
          WHERE u.role = 'inspector' GROUP BY u.id ORDER BY items DESC, u.username`,
       )
-      .all(from, to, from, to);
+      .all(from, to);
     if (req.query.export === '1') {
       return sendXlsx(
         reply,
@@ -475,10 +502,8 @@ export default async function admin(app) {
           { header: '姓名', key: 'name' },
           { header: '巡检次数', key: 'inspections' },
           { header: '登记条数', key: 'items' },
-          { header: '疑似重复次数', key: 'dup' },
-          { header: '非现场照片次数', key: 'offsite', width: 16 },
-          { header: '数量疑似照抄次数', key: 'copy', width: 18 },
-          { header: '被驳回条数', key: 'rejected' },
+          { header: '被驳回次数', key: 'rejected' },
+          { header: '其中待重交', key: 'pending' },
           { header: '最近巡检', key: 'time', width: 18 },
         ],
         rows.map((r) => ({ ...r, time: r.lastAt ? fmtTime(r.lastAt) : '' })),
@@ -493,10 +518,6 @@ export default async function admin(app) {
   app.put('/settings', async (req) => {
     const b = req.body || {};
     const rules = {
-      phash_threshold: [0, 32, true],
-      offsite_minutes: [1, 1440, true],
-      copy_ratio: [0.5, 1, false],
-      copy_min_items: [2, 100, true],
       overdue_days: [1, 90, true],
       photo_retain_days: [30, 3650, true],
     };
@@ -544,9 +565,8 @@ export default async function admin(app) {
 
   // 侧栏角标
   app.get('/summary', async () => ({
-    pending:
-      db.prepare(`SELECT COUNT(*) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND it.review_status = 'suspect'`).get().n +
-      db.prepare(`SELECT COUNT(*) AS n FROM inspections WHERE status = 'submitted' AND copy_flag = 1 AND copy_review = 'pending'`).get().n,
-    todayItems: db.prepare(`SELECT COUNT(*) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND ins.submitted_at >= ?`).get(dayStart()).n,
+    // 待重交的驳回记录数
+    pending: db.prepare(`SELECT COUNT(*) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ${PENDING}`).get().n,
+    todayItems: db.prepare(`SELECT COUNT(*) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ${VALID} AND ins.submitted_at >= ?`).get(dayStart()).n,
   }));
 }

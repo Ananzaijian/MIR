@@ -1,4 +1,4 @@
-// 看板接口：只读 token 访问，不暴露任何审核操作。
+// 看板接口：只读 token 访问，不暴露任何驳回操作。
 import crypto from 'node:crypto';
 import { db, getSettings, HttpError, dayStart, fmtDate } from '../db.js';
 import { currentRows, VALID } from '../service.js';
@@ -53,7 +53,10 @@ export function boardData(now = Date.now()) {
   // 1. 今日进度
   const inspectors = db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'inspector' AND enabled = 1`).get().n;
   const activeToday = db
-    .prepare(`SELECT COUNT(DISTINCT ins.user_id) AS n FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.status = 'submitted' AND ins.submitted_at >= ? AND u.role = 'inspector'`)
+    .prepare(
+      `SELECT COUNT(DISTINCT ins.user_id) AS n FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
+       WHERE ${VALID} AND ins.submitted_at >= ? AND u.role = 'inspector'`,
+    )
     .get(today).n;
   const doneToday = rows.filter((r) => r.lastAt && r.lastAt >= today).length;
 
@@ -69,7 +72,7 @@ export function boardData(now = Date.now()) {
     db
       .prepare(
         `SELECT strftime('%Y-%m-%d', ins.submitted_at / 1000, 'unixepoch', 'localtime') AS d, COUNT(*) AS n, COUNT(DISTINCT ins.user_id) AS u
-         FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND ins.submitted_at >= ? GROUP BY d`,
+         FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ${VALID} AND ins.submitted_at >= ? GROUP BY d`,
       )
       .all(start)
       .map((r) => [r.d, r]),
@@ -82,23 +85,22 @@ export function boardData(now = Date.now()) {
     trend.push({ date: key, items: perDay.get(key)?.n || 0, users: perDay.get(key)?.u || 0 });
   }
 
-  // 4. 待审核
-  const pendCount = db
+  // 4. 今日驳回：今天驳回的条数、其中还没重交的，以及最新几条
+  const rej = db
     .prepare(
-      `SELECT COALESCE(SUM(it.flag_dup), 0) AS dup, COALESCE(SUM(it.flag_offsite), 0) AS offsite, COUNT(*) AS total
-       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND it.review_status = 'suspect'`,
+      `SELECT COUNT(*) AS total, COALESCE(SUM(it.status = 'rejected'), 0) AS pending
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.status = 'submitted' AND it.status != 'normal' AND it.rejected_at >= ?`,
     )
-    .get();
-  const copyPending = db.prepare(`SELECT COUNT(*) AS n FROM inspections WHERE status = 'submitted' AND copy_flag = 1 AND copy_review = 'pending'`).get().n;
-  const latest = db
+    .get(today);
+  const rejLatest = db
     .prepare(
-      `SELECT m.name, sl.code AS location, u.name AS userName, ins.submitted_at AS at, it.flag_dup AS dup, it.flag_offsite AS offsite
+      `SELECT m.name, sl.code AS location, u.name AS userName, it.rejected_at AS at, it.reject_reason AS reason, it.status
        FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
        JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
-       WHERE ins.status = 'submitted' AND it.review_status = 'suspect' ORDER BY ins.submitted_at DESC LIMIT 5`,
+       WHERE ins.status = 'submitted' AND it.status != 'normal' AND it.rejected_at >= ? ORDER BY it.rejected_at DESC, it.id DESC LIMIT 5`,
     )
-    .all()
-    .map((r) => ({ ...r, dup: !!r.dup, offsite: !!r.offsite }));
+    .all(today);
+  const rejOpen = rows.reduce((a, r) => a + r.rejected, 0); // 全部还没重交的（不限哪天驳回）
 
   // 5. 数量变化最大的物料（近 7 天内登记的最新一次变化）
   const top = rows
@@ -120,7 +122,7 @@ export function boardData(now = Date.now()) {
         list: uncovered.slice(0, 8).map((r) => ({ id: r.id, name: r.name, location: r.location, lastAt: r.lastAt })),
       },
       trend,
-      pending: { dup: pendCount.dup, offsite: pendCount.offsite, copy: copyPending, total: pendCount.total + copyPending, latest },
+      rejected: { today: rej.total, todayPending: rej.pending, open: rejOpen, latest: rejLatest },
       top,
     },
   };

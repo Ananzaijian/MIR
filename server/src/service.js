@@ -1,10 +1,12 @@
-// 巡检的核心业务：提交、撤回、重新提交、明细视图。路由和种子数据共用。
+// 巡检的核心业务：提交、撤回、驳回、重交、自动结案、明细视图。路由、种子数据和测试共用。
 import { db, audit, bad, dayStart, getSettings, HttpError } from './db.js';
 import { photoView, deletePhoto } from './photos.js';
-import { detectCopy } from '../../shared/rules.js';
+import { materialStatus, worstStatus } from '../../shared/rules.js';
 
-/** “有效记录”的条件：巡检未撤回，且该条未被驳回 */
-export const VALID = `ins.status = 'submitted' AND it.review_status != 'rejected'`;
+/** “有效记录”的条件：巡检未撤回，且该条没被驳回过（驳回待重交、已重交、已被覆盖的都作废） */
+export const VALID = `ins.status = 'submitted' AND it.status = 'normal'`;
+/** “待重交”的条件 */
+export const PENDING = `ins.status = 'submitted' AND it.status = 'rejected'`;
 
 export const MATERIAL_COLS = `m.id, m.code, m.name, m.spec, m.unit, m.remark, m.shelf_level_id AS levelId, sl.code AS location`;
 export const MATERIAL_FROM = `materials m LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id`;
@@ -39,10 +41,23 @@ function loadPhotos(user, photoIds, allowInspectionId) {
   });
 }
 
-const flagsOf = (photos) => ({
-  dup: photos.some((p) => p.similar_photo_id) ? 1 : 0,
-  offsite: photos.some((p) => p.offsite) ? 1 : 0,
-});
+/**
+ * 自动结案：被驳回、还没重交的记录，如果同一物料有一条更晚的有效记录（不管是谁登记的），
+ * 就标为“已由他人覆盖”，不用再重交。驳回时、以及每次产生新的有效记录时调用。
+ */
+export function autoClose(materialIds, now = Date.now()) {
+  const ids = [...new Set(materialIds)].filter(Boolean);
+  if (!ids.length) return 0;
+  return db
+    .prepare(
+      `UPDATE inspection_items SET status = 'covered', closed_at = ?, updated_at = ?
+       WHERE status = 'rejected' AND material_id IN (${ids.map(() => '?').join(',')}) AND EXISTS (
+         SELECT 1 FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+         WHERE it.material_id = inspection_items.material_id AND ${VALID}
+           AND ins.submitted_at > (SELECT o.submitted_at FROM inspections o WHERE o.id = inspection_items.inspection_id))`,
+    )
+    .run(now, now, ...ids).changes;
+}
 
 /**
  * 提交一次巡检。payload = { startedAt, items: [{ materialId, qty, photoIds }], replaceId? }
@@ -52,7 +67,6 @@ export function submitInspection(user, payload, now = Date.now()) {
   const items = payload?.items;
   if (!Array.isArray(items) || !items.length) throw bad('至少登记一条物料');
   if (new Set(items.map((i) => i.materialId)).size !== items.length) throw bad('同一次巡检里物料不能重复');
-  const s = getSettings();
   const stale = [];
 
   const result = db.transaction(() => {
@@ -71,13 +85,13 @@ export function submitInspection(user, payload, now = Date.now()) {
     });
 
     if (inspId) {
-      const before = db.prepare('SELECT id, material_id, qty, review_status FROM inspection_items WHERE inspection_id = ?').all(inspId);
+      const before = db.prepare('SELECT id, material_id, qty FROM inspection_items WHERE inspection_id = ?').all(inspId);
       const keep = new Set(prepared.flatMap((p) => p.photos.map((x) => x.id)));
       for (const r of db.prepare('SELECT p.id FROM photos p JOIN inspection_items it ON it.id = p.item_id WHERE it.inspection_id = ?').all(inspId)) {
         if (!keep.has(r.id)) stale.push(r.id);
       }
       db.prepare('DELETE FROM inspection_items WHERE inspection_id = ?').run(inspId);
-      db.prepare(`UPDATE inspections SET status = 'submitted', submitted_at = ?, copy_flag = 0, copy_same = 0, copy_review = NULL, copy_reason = NULL WHERE id = ?`).run(now, inspId);
+      db.prepare(`UPDATE inspections SET status = 'submitted', submitted_at = ? WHERE id = ?`).run(now, inspId);
       audit(user.id, 'resubmit', 'inspection', inspId, { before });
     } else {
       inspId = Number(
@@ -86,30 +100,33 @@ export function submitInspection(user, payload, now = Date.now()) {
       audit(user.id, 'submit', 'inspection', inspId, { items: items.length });
     }
 
-    const insItem = db.prepare(
-      `INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, review_status, flag_dup, flag_offsite, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-    );
+    const insItem = db.prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at) VALUES (?,?,?,?,?)`);
     const attach = db.prepare('UPDATE photos SET item_id = ?, material_id = ? WHERE id = ?');
-    let suspects = 0;
-    const forCopy = [];
     for (const p of prepared) {
-      const prev = prevQty(p.m.id, inspId);
-      const f = flagsOf(p.photos);
-      const suspect = f.dup || f.offsite;
-      if (suspect) suspects++;
-      const itemId = insItem.run(inspId, p.m.id, p.qty, prev, suspect ? 'suspect' : 'normal', f.dup, f.offsite, now).lastInsertRowid;
+      const itemId = insItem.run(inspId, p.m.id, p.qty, prevQty(p.m.id, inspId), now).lastInsertRowid;
       for (const ph of p.photos) attach.run(itemId, p.m.id, ph.id);
-      forCopy.push({ qty: p.qty, prevQty: prev });
     }
-    const copy = detectCopy(forCopy, s.copy_ratio, s.copy_min_items);
-    if (copy.flagged) {
-      db.prepare(`UPDATE inspections SET copy_flag = 1, copy_same = ?, copy_review = 'pending' WHERE id = ?`).run(copy.same, inspId);
-    }
-    return { id: inspId, suspects, copy };
+    const covered = autoClose(prepared.map((p) => p.m.id), now);
+    return { id: inspId, count: prepared.length, covered };
   })();
 
   for (const pid of stale) deletePhoto(pid);
   return result;
+}
+
+/** 这次巡检里有没有被驳回过的记录，或者本身是重交产生的记录（这两种都不能撤回） */
+function withdrawBlock(inspectionId) {
+  if (db.prepare(`SELECT 1 FROM inspection_items WHERE inspection_id = ? AND status != 'normal' LIMIT 1`).get(inspectionId)) {
+    return '这次巡检里有被驳回的记录，不能整次撤回；请直接重交被驳回的那条';
+  }
+  if (
+    db
+      .prepare(`SELECT 1 FROM inspection_items o JOIN inspection_items n ON n.id = o.resubmit_item_id WHERE n.inspection_id = ? LIMIT 1`)
+      .get(inspectionId)
+  ) {
+    return '这是驳回后重交的记录，不能撤回';
+  }
+  return '';
 }
 
 /** 当天撤回整次巡检 */
@@ -118,36 +135,89 @@ export function withdrawInspection(user, id, now = Date.now()) {
   if (!ins || ins.user_id !== user.id) throw new HttpError(404, '巡检不存在');
   if (ins.status !== 'submitted') throw bad('该巡检已撤回');
   if (dayStart(ins.submitted_at) !== dayStart(now)) throw bad('已过当天，巡检已锁定，不能撤回');
+  const block = withdrawBlock(id);
+  if (block) throw bad(block);
   db.prepare(`UPDATE inspections SET status = 'withdrawn' WHERE id = ?`).run(id);
   audit(user.id, 'withdraw', 'inspection', id, null);
 }
 
-/** 被驳回的记录重新提交（换数量和照片） */
+/**
+ * 管理员驳回记录（单条或批量），必须填原因。被驳回的记录作废。
+ * 已经有更晚有效记录的，当场自动结案。返回 { rejected, covered, skipped }。
+ */
+export function rejectItems(admin, itemIds, reason, now = Date.now()) {
+  const why = String(reason || '').trim();
+  if (!why) throw bad('请填写驳回原因');
+  const ids = [...new Set((Array.isArray(itemIds) ? itemIds : [itemIds]).map(Number))].filter(Number.isInteger);
+  if (!ids.length) throw bad('请选择要驳回的记录');
+  if (ids.length > 500) throw bad('一次最多驳回 500 条');
+  return db.transaction(() => {
+    const get = db.prepare(`SELECT it.id, it.material_id, it.status, ins.status AS ins_status FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE it.id = ?`);
+    const upd = db.prepare(`UPDATE inspection_items SET status = 'rejected', reject_reason = ?, rejected_by = ?, rejected_at = ?, updated_at = ? WHERE id = ?`);
+    const mats = [];
+    let rejected = 0;
+    let skipped = 0;
+    for (const id of ids) {
+      const it = get.get(id);
+      if (!it) throw new HttpError(404, '记录不存在');
+      if (it.status !== 'normal' || it.ins_status !== 'submitted') {
+        skipped++; // 已经驳回过，或者巡检已撤回
+        continue;
+      }
+      upd.run(why, admin.id, now, now, id);
+      audit(admin.id, 'reject', 'item', id, { reason: why });
+      mats.push(it.material_id);
+      rejected++;
+    }
+    if (!rejected) throw bad('选中的记录都已经驳回过了，或者巡检已撤回');
+    return { rejected, skipped, covered: autoClose(mats, now) };
+  })();
+}
+
+/** 撤销驳回：只有还在“待重交”的记录可以撤销，恢复为正常 */
+export function unrejectItem(admin, itemId, now = Date.now()) {
+  return db.transaction(() => {
+    const it = db.prepare('SELECT * FROM inspection_items WHERE id = ?').get(itemId);
+    if (!it) throw new HttpError(404, '记录不存在');
+    if (it.status !== 'rejected') throw bad('只有待重交的记录才能撤销驳回');
+    db.prepare(`UPDATE inspection_items SET status = 'normal', reject_reason = NULL, rejected_by = NULL, rejected_at = NULL, updated_at = ? WHERE id = ?`).run(now, itemId);
+    audit(admin.id, 'unreject', 'item', itemId, { reason: it.reject_reason });
+    autoClose([it.material_id], now); // 它恢复有效后，可能覆盖更早的驳回记录
+    return { ok: true };
+  })();
+}
+
+/**
+ * 重交被驳回的记录：重新填数量、重新拍照，不限当天。
+ * 重交按重交时间算一次新的巡检；原记录标为“已重交”并关联到新记录。
+ */
 export function resubmitItem(user, itemId, payload, now = Date.now()) {
   return db.transaction(() => {
     const it = db
       .prepare(`SELECT it.*, ins.user_id, ins.status AS ins_status FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE it.id = ?`)
       .get(itemId);
     if (!it || it.user_id !== user.id) throw new HttpError(404, '记录不存在');
-    if (it.review_status !== 'rejected' || it.ins_status !== 'submitted') throw bad('只有被驳回的记录才能重新提交');
+    if (it.status !== 'rejected' || it.ins_status !== 'submitted') throw bad('这条记录不需要重交（可能已经重交，或已由他人巡检覆盖）');
+    if (!db.prepare('SELECT 1 FROM materials WHERE id = ? AND deleted = 0').get(it.material_id)) throw bad('物料已删除，不用重交了');
     const qty = checkQty(payload?.qty);
     const photos = loadPhotos(user, payload?.photoIds, -1);
-    const oldPhotos = db.prepare('SELECT id FROM photos WHERE item_id = ? AND replaced = 0').all(itemId).map((p) => p.id);
-    db.prepare('UPDATE photos SET replaced = 1 WHERE item_id = ? AND replaced = 0').run(itemId);
-    for (const p of photos) db.prepare('UPDATE photos SET item_id = ?, material_id = ? WHERE id = ?').run(itemId, it.material_id, p.id);
-    const f = flagsOf(photos);
-    const status = f.dup || f.offsite ? 'suspect' : 'normal';
-    db.prepare(
-      `UPDATE inspection_items SET qty = ?, review_status = ?, flag_dup = ?, flag_offsite = ?, reject_reason = NULL, reviewed_by = NULL, reviewed_at = NULL, updated_at = ? WHERE id = ?`,
-    ).run(qty, status, f.dup, f.offsite, now, itemId);
-    audit(user.id, 'resubmit', 'item', itemId, { before: { qty: it.qty, photos: oldPhotos, reason: it.reject_reason }, after: { qty, photos: photos.map((p) => p.id) } });
-    return { id: itemId, reviewStatus: status };
+    const inspId = Number(db.prepare('INSERT INTO inspections (user_id, started_at, submitted_at) VALUES (?,?,?)').run(user.id, now, now).lastInsertRowid);
+    const newId = Number(
+      db
+        .prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at) VALUES (?,?,?,?,?)`)
+        .run(inspId, it.material_id, qty, prevQty(it.material_id, inspId), now).lastInsertRowid,
+    );
+    for (const p of photos) db.prepare('UPDATE photos SET item_id = ?, material_id = ? WHERE id = ?').run(newId, it.material_id, p.id);
+    db.prepare(`UPDATE inspection_items SET status = 'resubmitted', resubmit_item_id = ?, closed_at = ?, updated_at = ? WHERE id = ?`).run(newId, now, now, itemId);
+    audit(user.id, 'resubmit', 'item', itemId, { before: { qty: it.qty, reason: it.reject_reason }, after: { itemId: newId, inspectionId: inspId, qty } });
+    autoClose([it.material_id], now); // 同一物料上别人更早的驳回记录也随之结案
+    return { id: newId, inspectionId: inspId };
   })();
 }
 
-export function itemPhotos(itemId, includeReplaced = false) {
+export function itemPhotos(itemId) {
   return db
-    .prepare(`SELECT id FROM photos WHERE item_id = ? ${includeReplaced ? '' : 'AND replaced = 0'} ORDER BY id`)
+    .prepare(`SELECT id FROM photos WHERE item_id = ? AND replaced = 0 ORDER BY id`)
     .all(itemId)
     .map((r) => photoView(r.id));
 }
@@ -163,37 +233,29 @@ function inspectionHead(ins, now) {
     status: ins.status === 'withdrawn' ? 'withdrawn' : today ? 'submitted' : 'locked',
     canWithdraw: ins.status === 'submitted' && today,
     canResubmit: ins.status === 'withdrawn' && today,
-    copyFlag: !!ins.copy_flag,
-    copySame: ins.copy_same,
-    copyReview: ins.copy_review,
-    copyReason: ins.copy_reason,
   };
 }
 
+const ITEM_COLS = `it.id, it.inspection_id AS inspectionId, it.qty, it.prev_qty AS prevQty, it.status, it.reject_reason AS rejectReason,
+  it.rejected_at AS rejectedAt, it.closed_at AS closedAt, it.resubmit_item_id AS resubmitItemId,
+  m.id AS materialId, m.code, m.name, m.spec, m.unit, sl.code AS location`;
+
 export function inspectionDetail(id, now = Date.now()) {
-  // 在函数里准备语句：模块加载时表可能还没建好
-  const prevStmt = db.prepare(
-    `SELECT ins.submitted_at AS at, u.name AS userName
-     FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
-     WHERE it.material_id = ? AND ins.id != ? AND ins.submitted_at <= ? AND ${VALID}
-     ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1`,
-  );
   const ins = db.prepare('SELECT ins.*, u.name AS user_name FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.id = ?').get(id);
   if (!ins) return null;
   const items = db
     .prepare(
-      `SELECT it.id, it.qty, it.prev_qty AS prevQty, it.review_status AS reviewStatus, it.flag_dup AS flagDup, it.flag_offsite AS flagOffsite,
-              it.reject_reason AS rejectReason, ${MATERIAL_COLS.replace('m.id,', 'm.id AS materialId,')}
+      `SELECT ${ITEM_COLS},
+         (SELECT n.inspection_id FROM inspection_items n WHERE n.id = it.resubmit_item_id) AS resubmitInspectionId,
+         (SELECT o.id FROM inspection_items o WHERE o.resubmit_item_id = it.id) AS resubmitOf
        FROM inspection_items it JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
        WHERE it.inspection_id = ? ORDER BY it.id`,
     )
     .all(id)
-    .map((it) => {
-      // 上一次有效登记的时间和登记人（看“数量疑似照抄”时用）
-      const prev = prevStmt.get(it.materialId, id, ins.submitted_at);
-      return { ...it, flagDup: !!it.flagDup, flagOffsite: !!it.flagOffsite, prevAt: prev?.at ?? null, prevUser: prev?.userName ?? null, photos: itemPhotos(it.id) };
-    });
-  return { ...inspectionHead(ins, now), items };
+    .map((it) => ({ ...it, photos: itemPhotos(it.id) }));
+  const head = inspectionHead(ins, now);
+  const block = head.canWithdraw ? withdrawBlock(id) : '';
+  return { ...head, canWithdraw: head.canWithdraw && !block, withdrawBlock: block, items };
 }
 
 /** 我的巡检记录（分页），附带首页要用的两个汇总数 */
@@ -203,7 +265,7 @@ export function myInspections(userId, { page = 1, size = 10 } = {}, now = Date.n
   const total = db.prepare('SELECT COUNT(*) AS n FROM inspections WHERE user_id = ?').get(userId).n;
   const sum = db
     .prepare(
-      `SELECT COALESCE(SUM(ins.submitted_at >= ?), 0) AS todayItems, COALESCE(SUM(it.review_status = 'rejected'), 0) AS rejected
+      `SELECT COALESCE(SUM(it.status = 'normal' AND ins.submitted_at >= ?), 0) AS todayItems, COALESCE(SUM(it.status = 'rejected'), 0) AS rejected
        FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.user_id = ? AND ins.status = 'submitted'`,
     )
     .get(dayStart(now), userId);
@@ -211,33 +273,75 @@ export function myInspections(userId, { page = 1, size = 10 } = {}, now = Date.n
     .prepare(
       `SELECT ins.*, u.name AS user_name,
         (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id) AS n,
-        (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id AND it.review_status = 'rejected') AS rejected,
-        (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id AND it.review_status = 'suspect') AS suspect
+        (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id AND it.status = 'rejected') AS rejected,
+        (SELECT COUNT(*) FROM inspection_items o JOIN inspection_items x ON x.id = o.resubmit_item_id WHERE x.inspection_id = ins.id) AS resubmits
        FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.user_id = ? ORDER BY ins.submitted_at DESC, ins.id DESC LIMIT ? OFFSET ?`,
     )
     .all(userId, size, (page - 1) * size)
-    .map((r) => ({ ...inspectionHead(r, now), count: r.n, rejected: r.rejected, suspect: r.suspect }));
+    .map((r) => ({ ...inspectionHead(r, now), count: r.n, rejected: r.rejected, isResubmit: r.resubmits > 0 }));
   return { total, page, size, rows, todayItems: sum.todayItems, rejected: sum.rejected };
 }
 
-/** 每种物料的最新有效数量和上一次数量 */
-export function currentRows() {
+/** 我被驳回的记录：待重交的全部列出，已处理的只给最近 20 条 */
+export function myRejections(userId) {
+  const q = (where, tail) =>
+    db
+      .prepare(
+        `SELECT ${ITEM_COLS}, ins.submitted_at AS submittedAt,
+           (SELECT n.inspection_id FROM inspection_items n WHERE n.id = it.resubmit_item_id) AS resubmitInspectionId
+         FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+         JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id
+         WHERE ins.user_id = ? AND ins.status = 'submitted' AND ${where} ${tail}`,
+      )
+      .all(userId)
+      .map((it) => ({ ...it, photos: itemPhotos(it.id) }));
+  return {
+    pending: q(`it.status = 'rejected'`, 'ORDER BY it.rejected_at DESC, it.id DESC'),
+    closed: q(`it.status IN ('resubmitted','covered')`, 'ORDER BY it.closed_at DESC, it.id DESC LIMIT 20'),
+  };
+}
+
+/**
+ * 每种物料的最新有效数量、上一次数量，以及待重交的驳回记录数。
+ * rejectedOf：只数某个人的待重交记录（手机端：红色只有本人看得到）；不传则数全部（看板、后台）。
+ */
+export function currentRows({ rejectedOf } = {}) {
   return db
     .prepare(
       `WITH v AS (
-         SELECT it.material_id, it.qty, ins.submitted_at, u.name AS user_name,
+         SELECT it.material_id, it.qty, ins.submitted_at, u.name AS user_name, ins.user_id,
                 ROW_NUMBER() OVER (PARTITION BY it.material_id ORDER BY ins.submitted_at DESC, it.id DESC) AS rn
          FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
          WHERE ${VALID}
        )
-       SELECT ${MATERIAL_COLS}, a.qty AS qty, a.submitted_at AS lastAt, a.user_name AS lastUser, b.qty AS prevQty,
+       SELECT ${MATERIAL_COLS}, a.qty AS qty, a.submitted_at AS lastAt, a.user_name AS lastUser, a.user_id AS lastUserId, b.qty AS prevQty,
               (SELECT COUNT(*) FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
-               WHERE it.material_id = m.id AND ins.status = 'submitted' AND it.review_status = 'suspect') AS pending
+               WHERE it.material_id = m.id AND ${PENDING} ${rejectedOf ? 'AND ins.user_id = ?' : ''}) AS rejected
        FROM ${MATERIAL_FROM}
        LEFT JOIN v a ON a.material_id = m.id AND a.rn = 1
        LEFT JOIN v b ON b.material_id = m.id AND b.rn = 2
        WHERE m.deleted = 0 ORDER BY sl.code IS NULL, sl.code, m.code`,
     )
-    .all()
+    .all(...(rejectedOf ? [rejectedOf] : []))
     .map((r) => ({ ...r, delta: r.qty != null && r.prevQty != null ? r.qty - r.prevQty : null }));
+}
+
+/**
+ * 手机端按库位浏览用的状态：今天全队有人巡检过算已巡检；红色只算本人的待重交。
+ * 返回 { byMaterial: Map(id → {status,lastAt,lastUser,…}), byLevel: Map(levelId → status) }
+ */
+export function locationStatus(userId, now = Date.now()) {
+  const days = getSettings().overdue_days;
+  const byMaterial = new Map();
+  const lists = new Map();
+  for (const r of currentRows({ rejectedOf: userId })) {
+    const status = materialStatus(r, now, days);
+    byMaterial.set(r.id, { status, lastAt: r.lastAt, lastUser: r.lastUser, lastUserId: r.lastUserId, myRejected: r.rejected });
+    if (r.levelId) {
+      if (!lists.has(r.levelId)) lists.set(r.levelId, []);
+      lists.get(r.levelId).push(status);
+    }
+  }
+  const byLevel = new Map([...lists].map(([id, list]) => [id, worstStatus(list)]));
+  return { byMaterial, byLevel };
 }

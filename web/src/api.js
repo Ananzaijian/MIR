@@ -1,4 +1,6 @@
 import { reactive } from 'vue';
+// 状态文案和计算放在 shared/rules.js，手机端、看板、服务端共用
+export { STATUS_TEXT, ITEM_STATUS_TEXT } from '@shared/rules.js';
 
 export const session = reactive({
   token: localStorage.getItem('mir_token') || '',
@@ -123,6 +125,6 @@ export function fmtDelta(n) {
   return (n > 0 ? '+' : '−') + fmtQty(Math.abs(n));
 }
 
-export const REVIEW_TEXT = { normal: '正常', suspect: '待审核', rejected: '已驳回', approved: '已通过' };
-export const REVIEW_TAG = { normal: '', suspect: 'amber', rejected: 'red', approved: 'green' };
-export const STATUS_TEXT = { done: '今日已巡检', idle: '今日未巡检', overdue: '超期未巡检', pending: '有待审核记录', empty: '未放物料' };
+/** 被驳回记录的三种去向 */
+export const REJECT_TEXT = { rejected: '待重交', resubmitted: '已重交', covered: '已由他人覆盖' };
+export const REJECT_TAG = { rejected: 'red', resubmitted: 'green', covered: '' };
