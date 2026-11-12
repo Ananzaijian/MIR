@@ -196,17 +196,28 @@ export function inspectionDetail(id, now = Date.now()) {
   return { ...inspectionHead(ins, now), items };
 }
 
-export function myInspections(userId, now = Date.now()) {
-  return db
+/** 我的巡检记录（分页），附带首页要用的两个汇总数 */
+export function myInspections(userId, { page = 1, size = 10 } = {}, now = Date.now()) {
+  size = Math.min(50, Math.max(1, Math.round(Number(size)) || 10));
+  page = Math.max(1, Math.round(Number(page)) || 1);
+  const total = db.prepare('SELECT COUNT(*) AS n FROM inspections WHERE user_id = ?').get(userId).n;
+  const sum = db
+    .prepare(
+      `SELECT COALESCE(SUM(ins.submitted_at >= ?), 0) AS todayItems, COALESCE(SUM(it.review_status = 'rejected'), 0) AS rejected
+       FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id WHERE ins.user_id = ? AND ins.status = 'submitted'`,
+    )
+    .get(dayStart(now), userId);
+  const rows = db
     .prepare(
       `SELECT ins.*, u.name AS user_name,
         (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id) AS n,
         (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id AND it.review_status = 'rejected') AS rejected,
         (SELECT COUNT(*) FROM inspection_items it WHERE it.inspection_id = ins.id AND it.review_status = 'suspect') AS suspect
-       FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.user_id = ? ORDER BY ins.submitted_at DESC LIMIT 100`,
+       FROM inspections ins JOIN users u ON u.id = ins.user_id WHERE ins.user_id = ? ORDER BY ins.submitted_at DESC, ins.id DESC LIMIT ? OFFSET ?`,
     )
-    .all(userId)
+    .all(userId, size, (page - 1) * size)
     .map((r) => ({ ...inspectionHead(r, now), count: r.n, rejected: r.rejected, suspect: r.suspect }));
+  return { total, page, size, rows, todayItems: sum.todayItems, rejected: sum.rejected };
 }
 
 /** 每种物料的最新有效数量和上一次数量 */

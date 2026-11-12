@@ -1,11 +1,13 @@
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue';
+import { ref, reactive, onMounted, computed, watch } from 'vue';
 import { api, fmtAgo, fmtQty, fmtDelta } from '@/api';
 import { toastErr } from '@/ui';
+import Pager from '@/components/Pager.vue';
 
 const f = reactive({ q: '', changed: false });
 const rows = ref(null);
-const shown = ref(100);
+const page = ref(1);
+const size = ref(Number(localStorage.getItem('mir_current_size')) || 50);
 
 onMounted(async () => {
   try {
@@ -20,6 +22,13 @@ const filtered = computed(() => {
   return (rows.value || []).filter(
     (r) => (!kw || [r.code, r.name, r.spec, r.location].some((v) => String(v || '').toLowerCase().includes(kw))) && (!f.changed || r.delta),
   );
+});
+// 数据一次取回，在本地筛选和翻页
+const paged = computed(() => filtered.value.slice((page.value - 1) * size.value, page.value * size.value));
+watch([() => f.q, () => f.changed], () => (page.value = 1));
+watch(size, (v) => {
+  localStorage.setItem('mir_current_size', v);
+  page.value = 1;
 });
 const never = computed(() => (rows.value || []).filter((r) => r.qty == null).length);
 const changed = computed(() => (rows.value || []).filter((r) => r.delta).length);
@@ -51,7 +60,7 @@ async function exportXlsx() {
 
     <div class="card">
       <div class="filters">
-        <input v-model="f.q" class="input grow" placeholder="物料名称、编码、规格或库位" @input="shown = 100" />
+        <input v-model="f.q" class="input grow" placeholder="物料名称、编码、规格或库位" />
         <label class="row small ink2" style="cursor: pointer"><input v-model="f.changed" type="checkbox" /> 只看有变化的</label>
       </div>
       <div class="table-wrap">
@@ -60,7 +69,7 @@ async function exportXlsx() {
             <tr><th>库位</th><th>编码</th><th>名称</th><th>规格型号</th><th class="r">最新数量</th><th class="r">较上次</th><th>登记人</th><th>登记时间</th></tr>
           </thead>
           <tbody>
-            <tr v-for="r in filtered.slice(0, shown)" :key="r.id">
+            <tr v-for="r in paged" :key="r.id">
               <td class="num">{{ r.location || '—' }}</td>
               <td class="num muted">{{ r.code }}</td>
               <td>{{ r.name }}</td>
@@ -78,10 +87,7 @@ async function exportXlsx() {
         <p v-if="rows && !filtered.length" class="empty">没有符合条件的物料</p>
         <p v-if="!rows" class="empty">加载中…</p>
       </div>
-      <div v-if="filtered.length > shown" class="pager">
-        <span>已显示 {{ shown }} / {{ filtered.length }}</span>
-        <button class="btn sm" @click="shown += 200">再显示 200 条</button>
-      </div>
+      <Pager v-if="rows" v-model:page="page" v-model:size="size" :total="filtered.length" :sizes="[50, 100, 200]" unit="种" />
     </div>
   </div>
 </template>

@@ -1,32 +1,43 @@
 <script setup>
-import { onMounted, ref, computed } from 'vue';
+import { onMounted, ref, computed, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { showConfirmDialog, showToast } from 'vant';
+import { showConfirmDialog, showToast, Pagination } from 'vant';
 import { api, session, setSession, fmtAgo } from '@/api';
 import { draft, startDraft, reloadDraft } from './draft';
 import Figure from '@/components/Figure.vue';
 
 const router = useRouter();
 const list = ref(null);
+const page = ref(1);
+const size = 10;
+const total = ref(0);
+const stats = ref({ todayItems: 0, rejected: 0 });
+const listTop = ref(null);
 const error = ref('');
 reloadDraft();
 
 const draftCount = computed(() => draft.data?.items.length || 0);
-const todayCount = computed(() => {
-  const t = new Date().setHours(0, 0, 0, 0);
-  return (list.value || []).filter((r) => r.status !== 'withdrawn' && r.submittedAt >= t).reduce((a, r) => a + r.count, 0);
-});
-const needFix = computed(() => (list.value || []).reduce((a, r) => a + (r.status !== 'withdrawn' ? r.rejected : 0), 0));
+const todayCount = computed(() => stats.value.todayItems);
+const needFix = computed(() => stats.value.rejected);
 
 async function load() {
   try {
-    list.value = await api.get('/api/inspections/mine');
+    const r = await api.get('/api/inspections/mine', { page: page.value, size });
+    list.value = r.rows;
+    total.value = r.total;
+    stats.value = { todayItems: r.todayItems, rejected: r.rejected };
     error.value = '';
   } catch (e) {
     error.value = e.message;
   }
 }
 onMounted(load);
+// 翻页后回到列表顶部
+watch(page, async () => {
+  await load();
+  await nextTick();
+  listTop.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 
 function start() {
   if (!draft.data) startDraft();
@@ -79,7 +90,7 @@ async function logout() {
         </div>
       </div>
 
-      <p class="m-section">我的巡检记录</p>
+      <p ref="listTop" class="m-section">我的巡检记录<span v-if="total"> · 共 {{ total }} 次</span></p>
       <p v-if="error" class="m-card" style="color: var(--red)">{{ error }}</p>
       <p v-else-if="!list" class="muted small" style="padding: 20px; text-align: center">加载中…</p>
       <div v-else-if="!list.length" class="none">
@@ -100,6 +111,7 @@ async function logout() {
         </div>
         <span class="muted">›</span>
       </RouterLink>
+      <Pagination v-if="total > size" v-model="page" class="pg" :total-items="total" :items-per-page="size" mode="simple" prev-text="上一页" next-text="下一页" />
     </div>
   </div>
 </template>
@@ -177,6 +189,33 @@ async function logout() {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
+}
+.pg {
+  margin-top: 14px;
+  --van-pagination-background: transparent;
+  --van-pagination-item-default-color: var(--ink);
+  --van-pagination-font-size: 15px;
+  --van-pagination-height: 44px;
+}
+.pg :deep(.van-pagination__item) {
+  flex: none;
+}
+.pg :deep(.van-pagination__item button) {
+  min-width: 88px;
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line2);
+  font-weight: 500;
+}
+.pg :deep(.van-pagination__item--disabled button) {
+  opacity: 0.4;
+}
+.pg :deep(.van-pagination__page-desc) {
+  color: var(--ink2);
+  font-family: var(--num);
+}
+.pg :deep(.van-hairline--surround::after) {
+  border: 0;
 }
 .none {
   text-align: center;

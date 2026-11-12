@@ -111,7 +111,7 @@ export default async function api(app) {
     });
 
     r.post('/inspections', async (req) => submitInspection(req.user, req.body));
-    r.get('/inspections/mine', async (req) => myInspections(req.user.id));
+    r.get('/inspections/mine', async (req) => myInspections(req.user.id, { page: req.query.page, size: req.query.size }));
     r.get('/inspections/:id', async (req) => {
       const d = inspectionDetail(Number(req.params.id));
       if (!d || (d.userId !== req.user.id && req.user.role !== 'admin')) throw new HttpError(404, '巡检不存在');
