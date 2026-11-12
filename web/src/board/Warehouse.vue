@@ -7,6 +7,7 @@
 // 约 121 个货架 → 不到 400 个多边形。落地后再换回带细节的静态画面。
 import { computed, ref, shallowRef, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { layoutBounds } from '@shared/layout.js';
+import { RING } from '@shared/walk.js';
 import { usePanZoom } from './panzoom.js';
 import { onTick, wake } from './ticker.js';
 import { A, B, S, ISO, TOP, camera, project, ease, lerp, tweenBox, boxToWorld, mixColor, hull, polyHitsRect } from './camera.js';
@@ -25,7 +26,7 @@ const LV = 7; // 每个货架层的高度
 const SLAB = 9; // 楼板厚度
 const GAP = 22;
 const IN = 0.1; // 货架四周留缝（格）
-const EDGE = 0.6; // 楼板比货架外框多出的一圈
+const EDGE = RING + 0.1; // 楼板比货架外框多出的一圈：外圈是小人走的通道
 const LABEL_W = 118;
 const LABEL_H = 78;
 const PAD = 14;

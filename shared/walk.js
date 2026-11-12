@@ -1,12 +1,18 @@
 // 看板小人的寻路：楼层网格上绕开货架和柱子走到货架前。纯函数，前后端和测试共用。
 import { layoutBounds } from './layout.js';
 
+/** 布局外框外面一圈的通道宽度（格）。货架排常常顶满整层，没有这圈的话很多通道是死胡同 */
+export const RING = 1;
+
 /**
  * 楼层网格。货架和柱子不能走；门、通道、入口可以走。
- * 网格范围是布局外框（含障碍物），坐标与货架 gx / gy 一致。
+ * 网格范围是布局外框（含障碍物）再往外扩一圈通道，坐标与货架 gx / gy 一致。
  */
 export function buildGrid(shelves, obstacles = []) {
-  const b = layoutBounds(shelves, obstacles);
+  const box = layoutBounds(shelves, obstacles);
+  const b = { minX: box.minX - RING, minY: box.minY - RING, maxX: box.maxX + RING, maxY: box.maxY + RING };
+  b.w = b.maxX - b.minX;
+  b.h = b.maxY - b.minY;
   const w = b.w, h = b.h;
   const blocked = new Uint8Array(w * h);
   const mark = (x, y) => {
@@ -43,7 +49,7 @@ export function nearestFree(grid, x, y) {
 export function entranceCell(grid, obstacles = []) {
   const o = obstacles.find((x) => x.type === 'entrance') || obstacles.find((x) => x.type === 'door');
   if (o) return nearestFree(grid, o.x + Math.floor((o.w - 1) / 2), o.y + Math.floor((o.h - 1) / 2));
-  return nearestFree(grid, grid.minX, grid.maxY - 1);
+  return nearestFree(grid, grid.minX + RING, grid.maxY - 1 - RING);
 }
 
 /**
@@ -60,11 +66,14 @@ export function standSpot(grid, shelf) {
   return c ? { cell: c, x: c.x + 0.5, y: c.y + 0.5 } : null;
 }
 
-/** A* 八方向寻路，不允许斜穿墙角。返回格子列表（含起点终点），走不到返回 null */
-export function findPath(grid, from, to) {
+/**
+ * A* 八方向寻路，不允许斜穿墙角。返回格子列表（含起点终点），走不到返回 null。
+ * nearest 为 true 时，走不到就返回到“能走到的、离目标最近的格子”的路（至少含起点）。
+ */
+export function findPath(grid, from, to, nearest = false) {
   const W = grid.w;
   const key = (x, y) => (y - grid.minY) * W + (x - grid.minX);
-  if (!grid.free(from.x, from.y) || !grid.free(to.x, to.y)) return null;
+  if (!grid.free(from.x, from.y) || (!nearest && !grid.free(to.x, to.y))) return null;
   const h = (x, y) => {
     const dx = Math.abs(x - to.x), dy = Math.abs(y - to.y);
     return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
@@ -101,20 +110,22 @@ export function findPath(grid, from, to) {
     }
     return top;
   };
+  const trace = (k) => {
+    const out = [];
+    for (let c = k; c !== undefined; c = prev.get(c)) out.push({ x: (c % W) + grid.minX, y: Math.floor(c / W) + grid.minY });
+    return out.reverse();
+  };
   const closed = new Set();
+  let best = key(from.x, from.y), bestH = h(from.x, from.y); // 走过的格子里离目标最近的
   while (heap.length) {
     const [, x, y] = pop();
     const k = key(x, y);
     if (closed.has(k)) continue;
     closed.add(k);
-    if (x === to.x && y === to.y) {
-      const out = [{ x, y }];
-      let c = k;
-      while (prev.has(c)) {
-        c = prev.get(c);
-        out.push({ x: (c % W) + grid.minX, y: Math.floor(c / W) + grid.minY });
-      }
-      return out.reverse();
+    if (x === to.x && y === to.y) return trace(k);
+    if (h(x, y) < bestH) {
+      bestH = h(x, y);
+      best = k;
     }
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
@@ -132,7 +143,7 @@ export function findPath(grid, from, to) {
       }
     }
   }
-  return null;
+  return nearest ? trace(best) : null;
 }
 
 /** 去掉同一直线上的中间点，走起来更顺 */
@@ -150,16 +161,18 @@ export function simplifyPath(cells) {
 
 /**
  * 从 (fx, fy)（可以是小数坐标）走到格子 to 的路线，返回小数坐标点列（格子中心），第一个点就是起点。
- * 走不到时退化为直线。
+ * 走不到时（被障碍围死）走到能到的离目标最近的格子，不穿过货架。
  */
 export function route(grid, fx, fy, to) {
-  const start = nearestFree(grid, Math.floor(fx), Math.floor(fy));
-  const cells = start && findPath(grid, start, to);
   const pts = [{ x: fx, y: fy }];
-  if (!cells) {
-    pts.push({ x: to.x + 0.5, y: to.y + 0.5 });
-    return pts;
-  }
-  for (const c of simplifyPath(cells)) pts.push({ x: c.x + 0.5, y: c.y + 0.5 });
+  const start = nearestFree(grid, Math.floor(fx), Math.floor(fy));
+  if (!start) return pts;
+  for (const c of simplifyPath(findPath(grid, start, to, true))) pts.push({ x: c.x + 0.5, y: c.y + 0.5 });
   return pts;
+}
+
+/** route 的终点是不是真的到了格子 to（没到说明被围死了） */
+export function reached(pts, to) {
+  const p = pts[pts.length - 1];
+  return Math.floor(p.x) === to.x && Math.floor(p.y) === to.y;
 }

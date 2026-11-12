@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildGrid, findPath, standSpot, entranceCell, route } from '../../shared/walk.js';
+import { buildGrid, findPath, standSpot, entranceCell, route, reached } from '../../shared/walk.js';
 import { computeShelves } from '../../shared/layout.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-crew-'));
@@ -109,16 +109,54 @@ test('站在货架取货面前；入口优先用“入口”，其次门，最�
   const sa = standSpot(grid, a);
   assert.ok(grid.free(sa.cell.x, sa.cell.y));
 
-  assert.deepEqual(entranceCell(grid, []), { x: grid.minX, y: grid.maxY - 1 });
+  assert.deepEqual(entranceCell(grid, []), { x: grid.minX + 1, y: grid.maxY - 2 }); // 布局左下角（外圈通道里面一格）
   assert.deepEqual(entranceCell(grid, [{ type: 'door', x: 3, y: 2, w: 1, h: 1 }]), { x: 3, y: 2 });
   assert.deepEqual(entranceCell(grid, [{ type: 'door', x: 3, y: 2, w: 1, h: 1 }, { type: 'entrance', x: 0, y: 2, w: 1, h: 1 }]), { x: 0, y: 2 });
 });
 
-test('走不到时退化为直线，不会报错', () => {
-  const shelves = [{ gx: 1, gy: 0 }, { gx: 0, gy: 1 }, { gx: 1, gy: 1 }];
+test('货架排顶满整层、中间的缝被柱子堵住时，靠外圈通道也能走到每个货架，不穿货架', () => {
+  // 仿真实仓库：排与排背靠背、每排顶满，只在第 5 列留缝，缝里还有柱子
+  const real = {
+    rowCount: 4,
+    perRow: 8,
+    levels: 4,
+    rows: [{ facing: 'S', gapBefore: 1 }, { facing: 'N', gapBefore: 1 }, { facing: 'S', gapBefore: 0 }, { facing: 'N', gapBefore: 1 }],
+    colGaps: [4],
+    obstacles: [{ type: 'door', x: 3, y: 7, w: 3, h: 1 }, { type: 'pillar', x: 4, y: 2, w: 1, h: 1 }, { type: 'pillar', x: 4, y: 5, w: 1, h: 1 }],
+  };
+  const shelves = computeShelves(real);
+  const grid = buildGrid(shelves, real.obstacles);
+  const door = entranceCell(grid, real.obstacles);
+  for (const s of shelves) {
+    const spot = standSpot(grid, s);
+    const path = findPath(grid, door, spot.cell);
+    assert.ok(path, `${s.code} 应该能走到`);
+    for (const c of path) assert.ok(grid.free(c.x, c.y));
+    const pts = route(grid, door.x + 0.5, door.y + 0.5, spot.cell);
+    for (const p of pts) assert.ok(grid.free(Math.floor(p.x), Math.floor(p.y)), `${s.code} 路线经过 (${p.x},${p.y})`);
+  }
+});
+
+test('被围死走不到时停在能到的最近处，不穿过障碍', () => {
+  // 一圈货架把 (1,1) 围住
+  const shelves = [];
+  for (let x = 0; x <= 2; x++) for (let y = 0; y <= 2; y++) if (x !== 1 || y !== 1) shelves.push({ gx: x, gy: y });
   const grid = buildGrid(shelves);
-  const pts = route(grid, 0.5, 0.5, { x: 5, y: 5 }); // 目标在网格外
-  assert.equal(pts.length, 2);
+  const pts = route(grid, 1.5, 1.5, { x: 3, y: 3 });
+  for (const p of pts) assert.ok(grid.free(Math.floor(p.x), Math.floor(p.y)));
+  assert.deepEqual(pts[pts.length - 1], { x: 1.5, y: 1.5 });
+  assert.equal(reached(pts, { x: 3, y: 3 }), false);
+
+  // 反过来：人在外面，目标被围在里面 → 停在围墙外离目标最近的格子（隔一个货架）
+  const out = route(grid, 3.5, 3.5, { x: 1, y: 1 });
+  for (const p of out) assert.ok(grid.free(Math.floor(p.x), Math.floor(p.y)));
+  const end = out[out.length - 1];
+  assert.equal(Math.abs(end.x - 1.5) + Math.abs(end.y - 1.5), 2);
+  assert.equal(reached(out, { x: 1, y: 1 }), false);
+  // 目标本身是货架（不能走）也一样，不报错
+  assert.equal(reached(route(grid, 3.5, 3.5, { x: 1, y: 0 }), { x: 1, y: 0 }), false);
+  // 走得到时 reached 为真
+  assert.equal(reached(route(grid, 3.5, 3.5, { x: -1, y: -1 }), { x: -1, y: -1 }), true);
 });
 
 // ---------- 操作日志导出 ----------

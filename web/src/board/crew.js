@@ -3,7 +3,7 @@
 //
 // 位置有两种：休息区里（相对休息区左上角的像素）和楼层上（楼层网格的世界坐标）。
 // 同一楼层内的路段按世界坐标插值（镜头转动时人还贴在地上）；进出楼层的路段按像素插值。
-import { buildGrid, entranceCell, standSpot, route } from '@shared/walk.js';
+import { buildGrid, entranceCell, standSpot, route, reached } from '@shared/walk.js';
 
 export const IDLE_BACK = 180000; // 3 分钟没有新动作，回休息区
 const FLOOR_SPEED = 1.8; // 格 / 秒
@@ -108,7 +108,13 @@ export class Crew {
     } else {
       const g = this.grids.get(goal.floorId);
       const spot = spread(standSpot(g.grid, g.shelves.get(goal.shelfId)), g.shelves.get(goal.shelfId), f.idx);
-      f.pos = spot ? { k: 'floor', f: goal.floorId, x: spot.x, y: spot.y } : { k: 'rest', ...this.restRandom() };
+      let at = spot;
+      if (spot && g.entrance) {
+        // 货架前那格从入口走不到（被围死）：放在能走到的最近处，和走过去时停的地方一致
+        const r = route(g.grid, g.entrance.x + 0.5, g.entrance.y + 0.5, spot.cell);
+        if (!reached(r, spot.cell)) at = r[r.length - 1];
+      }
+      f.pos = at ? { k: 'floor', f: goal.floorId, x: at.x, y: at.y } : { k: 'rest', ...this.restRandom() };
       f.face = g.shelves.get(goal.shelfId);
       f.pose = goal.kind === 'photo' ? 'work' : 'stand';
     }
@@ -160,8 +166,14 @@ export class Crew {
         pos = pts[pts.length - 1];
       }
       if (spot) {
-        if (pos.k === 'floor') add(route(g.grid, pos.x, pos.y, spot.cell).slice(1).map((p) => ({ k: 'floor', f: goal.floorId, x: p.x, y: p.y })));
-        pts.push({ k: 'floor', f: goal.floorId, x: spot.x, y: spot.y });
+        // 走不到（被围死）时停在能到的最近处，不再硬走最后一步穿过货架
+        let ok = true;
+        if (pos.k === 'floor') {
+          const r = route(g.grid, pos.x, pos.y, spot.cell);
+          add(r.slice(1).map((p) => ({ k: 'floor', f: goal.floorId, x: p.x, y: p.y })));
+          ok = reached(r, spot.cell);
+        }
+        if (ok) pts.push({ k: 'floor', f: goal.floorId, x: spot.x, y: spot.y });
       }
     }
 
