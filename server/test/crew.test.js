@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildGrid, findPath, standSpot, entranceCell, route, reached } from '../../shared/walk.js';
+import { buildGrid, findPath, standSpot, entranceCell, nearestFree, PILLAR_INSET, route, reached } from '../../shared/walk.js';
 import { computeShelves } from '../../shared/layout.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-crew-'));
@@ -95,8 +95,48 @@ test('寻路绕开货架和柱子，不斜穿墙角', () => {
     assert.ok(Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1);
     if (a.x !== b.x && a.y !== b.y) assert.ok(grid.free(b.x, a.y) && grid.free(a.x, b.y), '斜着走不能穿墙角');
   }
-  assert.ok(!path.some((c) => c.x === 2 && c.y === 4), '不能穿过柱子');
+  assert.ok(!path.some((c) => c.x === 2 && c.y === 4) || grid.pillar(2, 4), '柱子那格只能从旁边过');
+  assertClearOfPillars(route(grid, 0.5, 4.5, to), layout.obstacles);
 });
+
+/** 路线的每一段都不碰到柱子本体（柱子画在格子中间，四边缩进 PILLAR_INSET） */
+function assertClearOfPillars(pts, obstacles) {
+  const rects = obstacles.filter((o) => o.type === 'pillar').map((o) => [o.x + PILLAR_INSET, o.y + PILLAR_INSET, o.x + o.w - PILLAR_INSET, o.y + o.h - PILLAR_INSET]);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    for (let t = 0; t <= 1; t += 0.01) {
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      for (const [x0, y0, x1, y1] of rects) assert.ok(!(x > x0 - 0.05 && x < x1 + 0.05 && y > y0 - 0.05 && y < y1 + 0.05), `(${x.toFixed(2)},${y.toFixed(2)}) 撞到柱子`);
+    }
+  }
+}
+
+test('1×1 的柱子可以从旁边绕过去，不用绕远路；但不能站在柱子那格', () => {
+  // 1F：中间那列缝里有两根柱子，通道被柱子隔成左右两半
+  const real = {
+    rowCount: 4,
+    perRow: 8,
+    levels: 4,
+    rows: [{ facing: 'S', gapBefore: 1 }, { facing: 'N', gapBefore: 1 }, { facing: 'S', gapBefore: 0 }, { facing: 'N', gapBefore: 1 }],
+    colGaps: [4],
+    obstacles: [{ type: 'pillar', x: 4, y: 2, w: 1, h: 1 }, { type: 'pillar', x: 4, y: 5, w: 1, h: 1 }],
+  };
+  const grid = buildGrid(computeShelves(real), real.obstacles);
+  assert.ok(grid.free(4, 2) && !grid.stand(4, 2));
+  // 第 2 行通道从左半边走到右半边：直接从柱子旁边过，路线不出这条通道
+  const pts = route(grid, 1.5, 2.5, { x: 7, y: 2 });
+  assert.ok(pts.every((p) => p.y > 2 && p.y < 3), '应该一直在这条通道里走');
+  assert.ok(pts.some((p) => Math.floor(p.x) === 4), '应该从柱子那格经过');
+  assertClearOfPillars(pts, real.obstacles);
+  // 往下拐进中间那列缝（也经过柱子那格拐弯）
+  const down = route(grid, 1.5, 2.5, { x: 4, y: 4 });
+  assertClearOfPillars(down, real.obstacles);
+  // 从柱子旁边半路出发
+  assertClearOfPillars(route(grid, 4.5, 2.88, { x: 0, y: 2 }), real.obstacles);
+  // 货架前站的位置和入口不会落在柱子那格
+  assert.notDeepEqual(nearestFree(grid, 4, 2), { x: 4, y: 2 });
+});
+
 
 test('站在货架取货面前；入口优先用“入口”，其次门，最后左下角', () => {
   const shelves = computeShelves(layout);

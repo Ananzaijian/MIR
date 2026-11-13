@@ -4,8 +4,13 @@ import { layoutBounds } from './layout.js';
 /** 布局外框外面一圈的通道宽度（格）。货架排常常顶满整层，没有这圈的话很多通道是死胡同 */
 export const RING = 1;
 
+/** 柱子画在格子中间（四边各缩进 0.3 格），小人从旁边绕过时离格子中心的距离 */
+export const PILLAR_INSET = 0.3;
+const SIDESTEP = 0.38;
+
 /**
- * 楼层网格。货架和柱子不能走；门、通道、入口可以走。
+ * 楼层网格。货架不能走；门、通道、入口可以走。
+ * 柱子只占格子中间一小块：1×1 的柱子那格可以从旁边走过去（不能站），大柱子整块不能走。
  * 网格范围是布局外框（含障碍物）再往外扩一圈通道，坐标与货架 gx / gy 一致。
  */
 export function buildGrid(shelves, obstacles = []) {
@@ -19,17 +24,26 @@ export function buildGrid(shelves, obstacles = []) {
     const i = (y - b.minY) * w + (x - b.minX);
     if (x >= b.minX && x < b.maxX && y >= b.minY && y < b.maxY) blocked[i] = 1;
   };
+  const pillars = new Set();
   for (const s of shelves) mark(s.gx, s.gy);
-  for (const o of obstacles) if (o.type === 'pillar') for (let x = o.x; x < o.x + o.w; x++) for (let y = o.y; y < o.y + o.h; y++) mark(x, y);
-  const free = (x, y) => x >= b.minX && x < b.maxX && y >= b.minY && y < b.maxY && !blocked[(y - b.minY) * w + (x - b.minX)];
-  return { ...b, blocked, free };
+  for (const o of obstacles) {
+    if (o.type !== 'pillar') continue;
+    if (o.w === 1 && o.h === 1) pillars.add(`${o.x},${o.y}`);
+    else for (let x = o.x; x < o.x + o.w; x++) for (let y = o.y; y < o.y + o.h; y++) mark(x, y);
+  }
+  const inside = (x, y) => x >= b.minX && x < b.maxX && y >= b.minY && y < b.maxY;
+  const free = (x, y) => inside(x, y) && !blocked[(y - b.minY) * w + (x - b.minX)];
+  const pillar = (x, y) => pillars.has(`${x},${y}`);
+  // 能站的格子：起点、终点、入口都要落在这种格子上
+  const stand = (x, y) => free(x, y) && !pillar(x, y);
+  return { ...b, blocked, free, pillar, stand };
 }
 
-/** 离 (x, y) 最近的可走格子（广度优先），找不到返回 null */
+/** 离 (x, y) 最近的能站的格子（广度优先），找不到返回 null */
 export function nearestFree(grid, x, y) {
   x = Math.round(x);
   y = Math.round(y);
-  if (grid.free(x, y)) return { x, y };
+  if (grid.stand(x, y)) return { x, y };
   const seen = new Set([`${x},${y}`]);
   const q = [[x, y]];
   while (q.length) {
@@ -38,7 +52,7 @@ export function nearestFree(grid, x, y) {
       const nx = cx + dx, ny = cy + dy, k = `${nx},${ny}`;
       if (seen.has(k) || nx < grid.minX - 1 || ny < grid.minY - 1 || nx > grid.maxX || ny > grid.maxY) continue;
       seen.add(k);
-      if (grid.free(nx, ny)) return { x: nx, y: ny };
+      if (grid.stand(nx, ny)) return { x: nx, y: ny };
       q.push([nx, ny]);
     }
   }
@@ -60,7 +74,7 @@ export function standSpot(grid, shelf) {
   const order = shelf.facing === 'N' ? [[0, -1], [0, 1], [-1, 0], [1, 0]] : [[0, 1], [0, -1], [-1, 0], [1, 0]];
   for (const [dx, dy] of order) {
     const x = shelf.gx + dx, y = shelf.gy + dy;
-    if (grid.free(x, y)) return { cell: { x, y }, x: x + 0.5 - dx * 0.22, y: y + 0.5 - dy * 0.22 };
+    if (grid.stand(x, y)) return { cell: { x, y }, x: x + 0.5 - dx * 0.22, y: y + 0.5 - dy * 0.22 };
   }
   const c = nearestFree(grid, shelf.gx, shelf.gy);
   return c ? { cell: c, x: c.x + 0.5, y: c.y + 0.5 } : null;
@@ -134,7 +148,8 @@ export function findPath(grid, from, to, nearest = false) {
         if (!grid.free(nx, ny)) continue;
         if (dx && dy && (!grid.free(x + dx, y) || !grid.free(x, y + dy))) continue;
         const nk = key(nx, ny);
-        const ng = g.get(k) + (dx && dy ? Math.SQRT2 : 1);
+        // 柱子那格能过但稍微绕一点，没必要时不往柱子边上挤
+        const ng = g.get(k) + (dx && dy ? Math.SQRT2 : 1) + (grid.pillar(nx, ny) ? 0.3 : 0);
         if (ng < (g.get(nk) ?? Infinity)) {
           g.set(nk, ng);
           prev.set(nk, k);
@@ -146,17 +161,34 @@ export function findPath(grid, from, to, nearest = false) {
   return nearest ? trace(best) : null;
 }
 
-/** 去掉同一直线上的中间点，走起来更顺 */
-export function simplifyPath(cells) {
+/** 去掉同一直线上的中间点，走起来更顺；keep(cell) 为真的点保留 */
+export function simplifyPath(cells, keep = () => false) {
   if (cells.length <= 2) return cells;
   const out = [cells[0]];
   for (let i = 1; i < cells.length - 1; i++) {
     const a = out[out.length - 1], b = cells[i], c = cells[i + 1];
-    if (Math.sign(b.x - a.x) === Math.sign(c.x - b.x) && Math.sign(b.y - a.y) === Math.sign(c.y - b.y)) continue;
+    if (!keep(b) && Math.sign(b.x - a.x) === Math.sign(c.x - b.x) && Math.sign(b.y - a.y) === Math.sign(c.y - b.y)) continue;
     out.push(b);
   }
   out.push(cells[cells.length - 1]);
   return out;
+}
+
+/**
+ * 路过柱子那格时不走格子中心（柱子在那），往旁边让开：
+ * 直着穿过就往侧面挪；在那格拐弯就从拐角内侧过。返回相对格子左上角的坐标。
+ */
+function sidestep(prev, cell, next) {
+  const ix = Math.sign(cell.x - prev.x), iy = Math.sign(cell.y - prev.y);
+  const ox = Math.sign(next.x - cell.x), oy = Math.sign(next.y - cell.y);
+  let vx = ox - ix, vy = oy - iy;
+  if (!vx && !vy) {
+    // 直行：沿垂直方向让开
+    vx = -iy;
+    vy = ix;
+  }
+  const len = Math.hypot(vx, vy) || 1;
+  return { x: 0.5 + (vx / len) * SIDESTEP, y: 0.5 + (vy / len) * SIDESTEP };
 }
 
 /**
@@ -165,9 +197,23 @@ export function simplifyPath(cells) {
  */
 export function route(grid, fx, fy, to) {
   const pts = [{ x: fx, y: fy }];
-  const start = nearestFree(grid, Math.floor(fx), Math.floor(fy));
+  // 正从柱子旁边走过时就从这格接着走，别先退回到别的格子
+  const sx = Math.floor(fx), sy = Math.floor(fy);
+  const start = grid.free(sx, sy) ? { x: sx, y: sy } : nearestFree(grid, sx, sy);
   if (!start) return pts;
-  for (const c of simplifyPath(findPath(grid, start, to, true))) pts.push({ x: c.x + 0.5, y: c.y + 0.5 });
+  const cells = findPath(grid, start, to, true);
+  const off = new Map(); // 柱子格 → 让开后的点
+  for (let i = 1; i < cells.length - 1; i++) if (grid.pillar(cells[i].x, cells[i].y)) off.set(cells[i], sidestep(cells[i - 1], cells[i], cells[i + 1]));
+  for (const c of simplifyPath(cells, (c) => off.has(c))) {
+    if (c === cells[0] && grid.pillar(c.x, c.y)) {
+      // 起点就在柱子边上：先顺着当前所在的那一侧退到让开的距离，再往下走
+      const vx = fx - c.x - 0.5, vy = fy - c.y - 0.5, len = Math.hypot(vx, vy) || 1;
+      pts.push({ x: c.x + 0.5 + (vx / len) * SIDESTEP, y: c.y + 0.5 + (vy / len) * SIDESTEP });
+      continue;
+    }
+    const o = off.get(c);
+    pts.push(o ? { x: c.x + o.x, y: c.y + o.y } : { x: c.x + 0.5, y: c.y + 0.5 });
+  }
   return pts;
 }
 
