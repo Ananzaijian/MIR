@@ -1,15 +1,35 @@
 // 库位编码与仓库布局的纯函数，前后端共用。
 
-/** 解析库位编码，如 `2F-A03-2` → { floor:'2F', row:'A', idx:3, level:2, shelf:'A03' }；格式不对返回 null */
+/**
+ * 规范化区域名称：1～4 位字母或数字，如 A、B、1F、2F、B1。
+ * 楼层写法 `02F` 规范成 `2F`，`0F` 不合法。格式不对返回 null。
+ */
+export function normalizeAreaName(text) {
+  if (text == null) return null;
+  const s = String(text).trim().toUpperCase();
+  if (!/^[A-Z0-9]{1,4}$/.test(s)) return null;
+  const f = /^(\d+)F$/.exec(s);
+  if (f) return Number(f[1]) < 1 ? null : `${Number(f[1])}F`;
+  return s;
+}
+
+/** 区域排序：楼层（1F、2F…）按数字在前，其他名称排在后面（同为 1000 时再按名称排） */
+export function areaSort(name) {
+  const f = /^(\d+)F$/.exec(String(name));
+  return f ? Number(f[1]) : 1000;
+}
+
+/** 解析库位编码，如 `2F-A03-2` → { floor:'2F', row:'A', idx:3, level:2, shelf:'A03' }，区域也可以是字母，如 `A-B03-2`；格式不对返回 null */
 export function parseLocation(text) {
   if (text == null) return null;
   const s = String(text).trim().toUpperCase().replace(/[－—–_]/g, '-').replace(/\s+/g, '');
-  const m = /^(\d{1,2})F-([A-Z])(\d{1,3})-(\d{1,2})$/.exec(s);
+  const m = /^([A-Z0-9]{1,4})-([A-Z])(\d{1,3})-(\d{1,2})$/.exec(s);
   if (!m) return null;
+  const floor = normalizeAreaName(m[1]);
   const idx = Number(m[3]);
   const level = Number(m[4]);
-  if (idx < 1 || level < 1 || Number(m[1]) < 1) return null;
-  return { floor: `${Number(m[1])}F`, row: m[2], idx, level, shelf: shelfCode(m[2], idx) };
+  if (!floor || idx < 1 || level < 1) return null;
+  return { floor, row: m[2], idx, level, shelf: shelfCode(m[2], idx) };
 }
 
 export function shelfCode(row, idx) {

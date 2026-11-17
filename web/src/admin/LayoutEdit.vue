@@ -34,10 +34,19 @@ async function select(f, force = false) {
 
 async function addFloor() {
   if (dirty.value && !(await confirm('放弃没保存的修改？'))) return;
-  const used = new Set((floors.value || []).map((f) => f.name));
-  let n = 1;
-  while (used.has(`${n}F`)) n++;
-  cur.value = { id: 0, name: `${n}F`, layout: defaultLayout(4, 8, 4), materials: 0, colGapsText: '' };
+  // 建议一个没用过的名称：已有区域用字母命名时接着排字母（A、B、C…），否则接着排楼层（1F、2F…）
+  const names = (floors.value || []).map((f) => f.name);
+  const used = new Set(names);
+  let name = '';
+  if (names.length && names.every((s) => /^[A-Z]$/.test(s))) {
+    for (let i = 0; i < 26 && !name; i++) if (!used.has(rowLetter(i))) name = rowLetter(i);
+  }
+  if (!name) {
+    let n = 1;
+    while (used.has(`${n}F`)) n++;
+    name = `${n}F`;
+  }
+  cur.value = { id: 0, name, layout: defaultLayout(4, 8, 4), materials: 0, colGapsText: '' };
 }
 
 // 改排数时补齐每排的配置
@@ -81,7 +90,7 @@ async function removeFloor() {
     cur.value = null;
     return load();
   }
-  if (!(await confirm(`删除 ${cur.value.name}？`, '这一层的货架和库位都会删除。已绑定物料的楼层不能删除。', { okText: '删除', danger: true }))) return;
+  if (!(await confirm(`删除 ${cur.value.name}？`, '这个区域的货架和库位都会删除。已绑定物料的区域不能删除。', { okText: '删除', danger: true }))) return;
   try {
     await api.del(`/api/admin/floors/${cur.value.id}`);
     toast('已删除');
@@ -98,24 +107,24 @@ async function removeFloor() {
     <div class="page-head">
       <div>
         <h1>仓库布局</h1>
-        <p class="sub">楼层 → 货架（按排编号）→ 货架层 · 库位编码形如 2F-A03-2</p>
+        <p class="sub">区域 → 货架（按排编号）→ 货架层 · 区域可以叫 A、B 或 1F、2F，库位编码形如 A-B03-2、2F-A03-2</p>
       </div>
       <div class="actions">
         <div v-if="floors?.length" class="seg">
           <button v-for="f in floors" :key="f.id" :class="{ on: cur?.id === f.id }" @click="select(f)">{{ f.name }}</button>
         </div>
-        <button class="btn" @click="addFloor">＋ 新增楼层</button>
+        <button class="btn" @click="addFloor">＋ 新增区域</button>
       </div>
     </div>
 
     <p v-if="!floors" class="empty">加载中…</p>
-    <div v-else-if="!cur" class="card empty">还没有楼层。点右上角“新增楼层”开始配置。</div>
+    <div v-else-if="!cur" class="card empty">还没有区域。点右上角“新增区域”开始配置。</div>
     <div v-else class="cols">
       <div class="left">
         <div class="card pad">
           <h2 class="sec">基本参数</h2>
           <div class="grid4">
-            <div class="field"><label>楼层名称</label><input v-model="cur.name" class="input" placeholder="1F" /></div>
+            <div class="field"><label>区域名称</label><input v-model="cur.name" class="input" placeholder="A 或 1F" maxlength="4" /></div>
             <div class="field"><label>几排</label><input v-model.number="cur.layout.rowCount" class="input num" type="number" min="1" max="26" @change="syncRows" /></div>
             <div class="field">
               <label>每排几个货架</label>
@@ -156,7 +165,7 @@ async function removeFloor() {
             <button class="btn sm" @click="addObstacle('door')">＋ 门</button>
             <button class="btn sm" @click="addObstacle('pillar')">＋ 柱子</button>
             <button class="btn sm" @click="addObstacle('aisle')">＋ 通道</button>
-            <button class="btn sm" title="看板上的巡检员小人从这里进出这一层；不设置时用门，没有门就用左下角" @click="addObstacle('entrance')">＋ 入口</button>
+            <button class="btn sm" title="看板上的巡检员小人从这里进出这个区域；不设置时用门，没有门就用左下角" @click="addObstacle('entrance')">＋ 入口</button>
           </div>
           <p v-if="!cur.layout.obstacles.length" class="muted small">没有标注。坐标按网格算，左上角是 (0, 0)。</p>
           <table v-else class="table tight">
@@ -184,9 +193,9 @@ async function removeFloor() {
             <h2 class="sec grow" style="margin: 0">预览 <span class="muted" style="font-weight: 400">{{ cur.name }} · {{ shelves.length }} 个货架 · {{ shelves.length * normalized.levels }} 个库位</span></h2>
           </div>
           <div class="plan-box"><FloorPlan :shelves="shelves" :obstacles="normalized.obstacles" /></div>
-          <p class="muted small" style="margin-top: 10px">货架上的深色边是取货面。{{ cur.materials ? `这一层现有 ${cur.materials} 种物料；已绑定物料的库位不能删除。` : '' }}</p>
+          <p class="muted small" style="margin-top: 10px">货架上的深色边是取货面。{{ cur.materials ? `这个区域现有 ${cur.materials} 种物料；已绑定物料的库位不能删除。` : '' }}</p>
           <div class="row" style="margin-top: 14px">
-            <button class="btn danger" @click="removeFloor">{{ cur.id ? '删除楼层' : '取消新增' }}</button>
+            <button class="btn danger" @click="removeFloor">{{ cur.id ? '删除区域' : '取消新增' }}</button>
             <span class="grow"></span>
             <span v-if="dirty" class="tag amber">有未保存的修改</span>
             <button class="btn primary" :disabled="saving || !dirty" @click="save">保存并生成货架</button>

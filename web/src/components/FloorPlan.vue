@@ -39,7 +39,7 @@ const dark = (s) => s.status === 'rejected' || s.status === 'done';
     :viewBox="vb"
     preserveAspectRatio="xMidYMid meet"
     role="img"
-    aria-label="楼层俯视图"
+    aria-label="区域俯视图"
     @wheel="on(pz.onWheel)($event)"
     @pointerdown="on(pz.onPointerDown)($event)"
     @pointermove="on(pz.onPointerMove)($event)"

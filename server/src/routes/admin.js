@@ -10,7 +10,7 @@ import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 import { lanHosts } from '../net.js';
 
 const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
-const AUDIT_ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '楼层布局', settings: '配置', photos: '照片', board_token: '看板链接' };
+const AUDIT_ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '区域布局', settings: '配置', photos: '照片', board_token: '看板链接' };
 
 // ---------- Excel ----------
 async function sendXlsx(reply, filename, sheetName, columns, rows) {

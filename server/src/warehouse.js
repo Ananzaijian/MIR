@@ -1,6 +1,6 @@
 // 库位：按布局配置生成 / 更新货架和货架层。
 import { db, bad, HttpError } from './db.js';
-import { computeShelves, normalizeLayout, parseLocation } from '../../shared/layout.js';
+import { computeShelves, normalizeLayout, parseLocation, normalizeAreaName, areaSort } from '../../shared/layout.js';
 import { worstStatus } from '../../shared/rules.js';
 
 export function floorView(f) {
@@ -12,23 +12,23 @@ export function listFloors() {
 }
 
 export function checkFloorName(name) {
-  const n = String(name || '').trim().toUpperCase();
-  if (!/^\d{1,2}F$/.test(n) || Number(n.slice(0, -1)) < 1) throw bad('楼层名称格式应为 1F、2F 这样');
-  return `${Number(n.slice(0, -1))}F`;
+  const n = normalizeAreaName(name);
+  if (!n) throw bad('区域名称只能用 1～4 位字母或数字，如 A、B、1F、2F');
+  return n;
 }
 
-/** 保存楼层并让货架、货架层与布局一致。已绑定物料的库位不能删除。 */
+/** 保存区域（表里仍叫 floors）并让货架、货架层与布局一致。已绑定物料的库位不能删除。 */
 export function saveFloor(id, name, rawLayout) {
   const layout = normalizeLayout(rawLayout);
   name = checkFloorName(name);
   return db.transaction(() => {
     const dup = db.prepare('SELECT id FROM floors WHERE name = ? AND id != ?').get(name, id || 0);
-    if (dup) throw bad(`楼层 ${name} 已存在`);
+    if (dup) throw bad(`区域 ${name} 已存在`);
     if (id) {
-      if (!db.prepare('SELECT 1 FROM floors WHERE id = ?').get(id)) throw new HttpError(404, '楼层不存在');
-      db.prepare('UPDATE floors SET name = ?, sort = ?, layout = ? WHERE id = ?').run(name, Number(name.slice(0, -1)), JSON.stringify(layout), id);
+      if (!db.prepare('SELECT 1 FROM floors WHERE id = ?').get(id)) throw new HttpError(404, '区域不存在');
+      db.prepare('UPDATE floors SET name = ?, sort = ?, layout = ? WHERE id = ?').run(name, areaSort(name), JSON.stringify(layout), id);
     } else {
-      id = Number(db.prepare('INSERT INTO floors (name, sort, layout) VALUES (?,?,?)').run(name, Number(name.slice(0, -1)), JSON.stringify(layout)).lastInsertRowid);
+      id = Number(db.prepare('INSERT INTO floors (name, sort, layout) VALUES (?,?,?)').run(name, areaSort(name), JSON.stringify(layout)).lastInsertRowid);
     }
     const want = computeShelves(layout);
     const wantCodes = new Set(want.map((s) => s.code));
@@ -43,7 +43,7 @@ export function saveFloor(id, name, rawLayout) {
       )
       .all(id)
       .filter((r) => {
-        const loc = parseLocation(r.code.replace(/^\d+F/, '1F'));
+        const loc = parseLocation(r.code);
         return !loc || !wantCodes.has(loc.shelf) || loc.level > layout.levels;
       });
     if (blocked.length) {
@@ -77,7 +77,7 @@ export function deleteFloor(id) {
       `SELECT COUNT(*) AS n FROM materials m JOIN shelf_levels sl ON sl.id = m.shelf_level_id JOIN shelves s ON s.id = sl.shelf_id WHERE s.floor_id = ? AND m.deleted = 0`,
     )
     .get(id).n;
-  if (n) throw new HttpError(409, `该楼层还有 ${n} 种物料，不能删除`);
+  if (n) throw new HttpError(409, `该区域还有 ${n} 种物料，不能删除`);
   db.transaction(() => {
     db.prepare(
       `UPDATE materials SET shelf_level_id = NULL WHERE shelf_level_id IN (SELECT sl.id FROM shelf_levels sl JOIN shelves s ON s.id = sl.shelf_id WHERE s.floor_id = ?)`,
@@ -90,14 +90,14 @@ export function deleteFloor(id) {
 export function resolveLocation(text) {
   if (text == null || String(text).trim() === '') return null;
   const loc = parseLocation(text);
-  if (!loc) throw bad(`库位格式不对：${text}（应为 2F-A03-2 这样）`);
+  if (!loc) throw bad(`库位格式不对：${text}（应为 区域-货架-层，如 2F-A03-2、A-B03-2）`);
   const row = db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get(`${loc.floor}-${loc.shelf}-${loc.level}`);
   if (!row) throw bad(`库位不存在：${loc.floor}-${loc.shelf}-${loc.level}`);
   return row.id;
 }
 
 /**
- * 楼层 → 货架 → 层，带每层物料数（手机端逐级选择用）。
+ * 区域 → 货架 → 层，带每层物料数（手机端逐级选择用）。
  * levelStatus：Map(levelId → 状态)，传了就给货架层和货架带上状态，货架取各层里最严重的。
  */
 export function locationTree(levelStatus) {

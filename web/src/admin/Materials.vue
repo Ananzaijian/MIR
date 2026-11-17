@@ -151,7 +151,7 @@ const dl = (url, name) => api.download(url, { q: f.q.trim(), unplaced: f.unplace
           <div class="field">
             <label for="m-loc">库位</label>
             <input id="m-loc" v-model="form.location" class="input" placeholder="如 2F-A03-2" />
-            <span class="hint">格式：楼层-货架-层。留空表示暂不分配。</span>
+            <span class="hint">格式：区域-货架-层，如 2F-A03-2、A-B03-2。留空表示暂不分配。</span>
           </div>
           <div class="field"><label for="m-remark">备注</label><textarea id="m-remark" v-model="form.remark" class="textarea" rows="2"></textarea></div>
         </div>

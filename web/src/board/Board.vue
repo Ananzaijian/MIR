@@ -269,7 +269,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
           <button class="btn sm" aria-label="放大" @click="view.zoomBy(1.5)">＋</button>
         </div>
         <p class="stage-foot muted">
-          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某层楼进入俯视图 · 方块顶面是货架状态，侧面每一段是一个货架层 · 左下角是巡检员，上线后会走到正在巡检的货架' }} · 滚轮缩放，放大后可拖动
+          {{ floor ? `${floor.name} 俯视图 · 悬停看各层物料，点击货架看照片和数量变化` : '点击某个区域进入俯视图 ·方块顶面是货架状态，侧面每一段是一个货架层 · 左下角是巡检员，上线后会走到正在巡检的货架' }} · 滚轮缩放，放大后可拖动
         </p>
       </section>
 

@@ -472,7 +472,7 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
       :viewBox="anim ? undefined : vbText"
       preserveAspectRatio="xMidYMid meet"
       role="img"
-      :aria-label="shown == null ? '仓库等轴测总览' : '楼层俯视图'"
+      :aria-label="shown == null ? '仓库等轴测总览' : '区域俯视图'"
       @wheel="!anim && pz.onWheel($event)"
       @pointerdown="!anim && pz.onPointerDown($event)"
       @pointermove="pz.onPointerMove"

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { materialStatus, shelfStatus, worstStatus, bigChanges } from '../../shared/rules.js';
-import { parseLocation, computeShelves, normalizeLayout, locationCode } from '../../shared/layout.js';
+import { parseLocation, computeShelves, normalizeLayout, locationCode, normalizeAreaName, areaSort } from '../../shared/layout.js';
 
 // ---------- 库位解析 ----------
 test('库位解析：标准格式', () => {
@@ -9,6 +9,24 @@ test('库位解析：标准格式', () => {
   assert.deepEqual(parseLocation(' 1f-b12-4 '), { floor: '1F', row: 'B', idx: 12, level: 4, shelf: 'B12' });
   assert.equal(parseLocation('2F－A3－2').shelf, 'A03'); // 全角横线、不补零
   assert.equal(locationCode('2F', 'A', 3, 2), '2F-A03-2');
+});
+
+test('库位解析：区域可以是字母或楼层', () => {
+  assert.deepEqual(parseLocation('A-B03-2'), { floor: 'A', row: 'B', idx: 3, level: 2, shelf: 'B03' });
+  assert.deepEqual(parseLocation('c-a1-1'), { floor: 'C', row: 'A', idx: 1, level: 1, shelf: 'A01' });
+  assert.equal(parseLocation('B1-A01-1').floor, 'B1');
+  assert.equal(parseLocation('02F-A01-1').floor, '2F'); // 楼层写法去掉前导 0
+  assert.equal(locationCode('A', 'B', 3, 2), 'A-B03-2');
+});
+
+test('区域名称：规范化与排序', () => {
+  assert.equal(normalizeAreaName(' a '), 'A');
+  assert.equal(normalizeAreaName('1f'), '1F');
+  assert.equal(normalizeAreaName('02F'), '2F');
+  for (const bad of ['', null, '0F', 'A-1', 'ABCDE', '一区', 'A B']) assert.equal(normalizeAreaName(bad), null, String(bad));
+  const names = ['B', '2F', 'A', '10F', '1F'];
+  names.sort((x, y) => areaSort(x) - areaSort(y) || x.localeCompare(y));
+  assert.deepEqual(names, ['1F', '2F', '10F', 'A', 'B']);
 });
 
 test('库位解析：非法格式返回 null', () => {
