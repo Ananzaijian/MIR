@@ -19,6 +19,15 @@ export function setSession(token, user) {
   }
 }
 
+// 网络状态：最近一次请求连没连上服务器（手机端离线巡检用：没网时提示、有网时自动补传）
+export const net = reactive({ online: true, changedAt: 0 });
+function setOnline(v) {
+  if (net.online !== v) {
+    net.online = v;
+    net.changedAt = Date.now();
+  }
+}
+
 let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => (onUnauthorized = fn);
 
@@ -32,11 +41,20 @@ async function request(method, url, body, opts = {}) {
     payload = JSON.stringify(body);
   }
   let res;
+  // timeout：手机后台的请求（探网、补传）要限时；信号差时连接可能半天不失败，超时就当没网，下次再试
+  const ctrl = opts.timeout ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), opts.timeout) : null;
   try {
-    res = await fetch(url, { method, headers, body: payload });
+    res = await fetch(url, { method, headers, body: payload, signal: ctrl?.signal });
   } catch {
-    throw new Error('连不上服务器，请检查网络');
+    clearTimeout(timer);
+    setOnline(false);
+    const err = new Error('连不上服务器，请检查网络');
+    err.network = true;
+    throw err;
   }
+  clearTimeout(timer);
+  setOnline(true);
   if (res.status === 401 && !opts.noRedirect) {
     setSession('', null);
     onUnauthorized();
@@ -55,16 +73,16 @@ async function request(method, url, body, opts = {}) {
 }
 
 export const api = {
-  get: (url, params) => request('GET', withQuery(url, params)),
+  get: (url, params, opts) => request('GET', withQuery(url, params), undefined, opts),
   post: (url, body, opts) => request('POST', url, body ?? {}, opts),
   put: (url, body) => request('PUT', url, body ?? {}),
   del: (url) => request('DELETE', url),
   /** fields：随文件一起传的表单字段（放在文件前面，服务端读文件时就能拿到） */
-  upload: (url, file, name = 'photo.jpg', fields = {}) => {
+  upload: (url, file, name = 'photo.jpg', fields = {}, opts) => {
     const fd = new FormData();
     for (const [k, v] of Object.entries(fields)) fd.append(k, v);
     fd.append('file', file, file.name || name);
-    return request('POST', url, fd);
+    return request('POST', url, fd, opts);
   },
   /** 带登录态下载文件（Excel 导出） */
   async download(url, params, filename) {

@@ -1,8 +1,10 @@
 <script setup>
 import { onMounted, ref, computed, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { showConfirmDialog, showToast, Pagination } from 'vant';
-import { api, session, setSession, fmtAgo } from '@/api';
+import { showConfirmDialog, showDialog, showToast, Pagination } from 'vant';
+import { api, session, setSession, fmtAgo, fmtTime, net } from '@/api';
+import { queue, kick, retry, discard, clearNotices, pendingPhotos } from './offline/queue.js';
+import { bundle } from './offline/bundle.js';
 import { draft, startDraft, reloadDraft } from './draft';
 import Figure from '@/components/Figure.vue';
 import MyCategories from './MyCategories.vue';
@@ -20,6 +22,38 @@ reloadDraft();
 
 const draftCount = computed(() => draft.data?.items.length || 0);
 const todayCount = computed(() => stats.value.todayItems);
+
+// ---- 离线：上传状态、离线资料 ----
+const waiting = computed(() => queue.items.filter((e) => !e.failed));
+const failed = computed(() => queue.items.filter((e) => e.failed));
+const waitingText = computed(() => {
+  const n = waiting.value.reduce((a, e) => a + e.items.length, 0);
+  const ph = pendingPhotos();
+  return `${waiting.value.length} 次巡检（${n} 条${ph ? `、${ph} 张照片` : ''}）待上传`;
+});
+const justDone = ref(false);
+let doneTimer;
+watch(
+  () => queue.lastDone,
+  () => {
+    load();
+    if (queue.items.length) return;
+    justDone.value = true;
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(() => (justDone.value = false), 4000);
+  },
+);
+const DAY = 86400000;
+const bundleStale = computed(() => bundle.ready && Date.now() - bundle.at > DAY);
+async function discardOne(e) {
+  try {
+    await showConfirmDialog({ title: '放弃这次巡检？', message: `${e.items.length} 条记录和手机上的照片都会删除，不会上传。`, confirmButtonText: '放弃' });
+  } catch {
+    return;
+  }
+  discard(e);
+}
+
 const needFix = computed(() => stats.value.rejected);
 
 async function load() {
@@ -38,6 +72,7 @@ const mineText = computed(() => (cats.mine.length ? bigNames(cats.mine).join('�
 onMounted(() => {
   load();
   loadCats(true).catch(() => {});
+  kick();
 });
 // 翻页后回到列表顶部
 watch(page, async () => {
@@ -52,6 +87,10 @@ function start() {
 }
 
 async function logout() {
+  if (queue.items.length) {
+    showDialog({ title: '还有记录没上传', message: `还有 ${queue.items.length} 次巡检没上传。退出前请先到有网的地方上传完，免得记录丢了或记到别人头上。` });
+    return;
+  }
   try {
     await showConfirmDialog({ title: '退出登录？', message: draftCount.value ? '没提交的草稿会留在这台手机上。' : '' });
   } catch {
@@ -78,6 +117,26 @@ async function logout() {
     </header>
 
     <div class="m-pad">
+      <!-- 离线：没网提示、上传状态、离线资料 -->
+      <p v-if="!net.online" class="offline" role="status">现在没网 · 不要关闭或刷新本页，回到有网的地方会自动上传</p>
+      <div v-if="waiting.length" class="upbar">
+        <span class="grow">{{ waitingText }}<br /><span class="small">{{ queue.busy ? '正在上传…' : net.online ? '马上自动上传' : '没网，回到有网的地方会自动上传' }}</span></span>
+        <button v-if="net.online && !queue.busy" class="m-btn slim" @click="kick()">立即上传</button>
+      </div>
+      <p v-else-if="justDone" class="upbar ok">✓ 已全部上传</p>
+      <div v-for="e in failed" :key="e.clientId" class="upbar bad">
+        <span class="grow">{{ fmtTime(e.submittedAt) }} 的巡检（{{ e.items.length }} 条）传不上去<br /><span class="small">{{ e.error }}</span></span>
+        <button class="m-btn slim" @click="retry(e)">重试</button>
+        <button class="m-btn slim" @click="discardOne(e)">放弃</button>
+      </div>
+      <div v-if="queue.notices.length" class="upbar bad">
+        <span class="grow"><template v-for="(n, i) in queue.notices" :key="i">{{ n.text }}<br /></template></span>
+        <button class="m-btn slim" @click="clearNotices">知道了</button>
+      </div>
+      <p class="data-at small" :class="{ stale: bundleStale || !bundle.ready }">
+        <template v-if="!bundle.ready">{{ bundle.loading ? '正在下载离线资料…' : '这台手机上还没有离线资料，进库前请在有网的地方打开一次' }}</template>
+        <template v-else>离线资料：{{ fmtTime(bundle.at) }} 更新{{ bundle.loading ? ' · 正在更新…' : bundleStale ? ' · 超过 1 天没更新，到有网的地方打开一下' : '' }}</template>
+      </p>
       <!-- 驳回提醒条 -->
       <RouterLink v-if="needFix" to="/m/rejected" class="alert" role="alert">
         <span class="grow">你有 <b class="num">{{ needFix }}</b> 条记录被驳回，待重新提交</span>
@@ -109,7 +168,7 @@ async function logout() {
       </div>
 
       <p ref="listTop" class="m-section">我的巡检记录<span v-if="total"> · 共 {{ total }} 次</span></p>
-      <p v-if="error" class="m-card" style="color: var(--red)">{{ error }}</p>
+      <p v-if="error" class="m-card" style="color: var(--red)">{{ net.online ? error : '没网，巡检记录要联网才能看' }}</p>
       <p v-else-if="!list" class="muted small" style="padding: 20px; text-align: center">加载中…</p>
       <div v-else-if="!list.length" class="none">
         <Figure kind="done" :size="96" />
@@ -135,6 +194,46 @@ async function logout() {
 </template>
 
 <style scoped>
+.offline {
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: #3b3b39;
+  color: #fff;
+  font-size: 13.5px;
+}
+.upbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: #fff4dc;
+  color: #7a5200;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.upbar .small {
+  font-size: 12px;
+  opacity: 0.85;
+}
+.upbar.ok {
+  background: #e6f4ea;
+  color: #17804a;
+}
+.upbar.bad {
+  background: var(--red-soft);
+  color: #a62c22;
+}
+.data-at {
+  color: var(--ink3);
+  margin: -2px 2px 10px;
+  font-size: 12px;
+}
+.data-at.stale {
+  color: #a86c00;
+}
 .mine {
   width: 100%;
   border: 0;

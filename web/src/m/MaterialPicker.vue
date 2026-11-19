@@ -1,8 +1,10 @@
 <script setup>
 // 选物料：搜索，或按 楼层 → 货架 → 层 逐级进入。货架、货架层带状态色块，物料行带色点和最近巡检人。
+// 全部用手机上的离线资料包（见 offline/bundle.js），有网没网一个样；有网时资料包在后台更新。
 import { ref, watch, onMounted, computed } from 'vue';
 import { NavBar, Search, Tabs, Tab } from 'vant';
-import { api, fmtClock, fmtAgo, STATUS_TEXT, locText } from '@/api';
+import { fmtClock, fmtAgo, fmtTime, STATUS_TEXT, locText } from '@/api';
+import { bundle, loadBundle, refreshBundle, searchMaterials, levelMaterials, locationTree, rowDetail } from './offline/bundle.js';
 import { useLatest } from '@/latest';
 import { reportLevel } from './presence.js';
 import { cats, loadCats, bigNames } from './categories.js';
@@ -18,7 +20,6 @@ watch(tab, (v) => sessionStorage.setItem('mir_pick_tab', v));
 // 范围：我负责的大类（默认）/ 全部；还可以按大类、小类筛选。只选类别不输关键字也能列出来。
 const q = ref('');
 const results = ref([]);
-const searching = ref(false);
 const more = ref(false); // 还有下一页
 const scope = ref(sessionStorage.getItem('mir_pick_scope') || 'mine');
 watch(scope, (v) => sessionStorage.setItem('mir_pick_scope', v));
@@ -33,30 +34,20 @@ watch(bigOptions, (list) => {
   if (bigId.value && !list.some((b) => b.id === Number(bigId.value))) bigId.value = '';
 });
 const hasQuery = computed(() => !!q.value.trim() || !!bigId.value);
-const params = () => ({ q: q.value.trim(), categoryId: smallId.value || bigId.value, mine: scope.value === 'mine' ? 1 : '' });
+const params = () => ({ q: q.value.trim(), categoryId: smallId.value || bigId.value, mine: scope.value === 'mine' });
 
 const latest = useLatest(250);
 function search(append = false) {
-  return latest.now(async (current) => {
-    searching.value = true;
-    try {
-      const r = await api.get('/api/materials', { ...params(), offset: append ? results.value.length : 0 });
-      if (!current()) return;
-      results.value = append ? [...results.value, ...r] : r;
-      more.value = r.length === 60;
-    } catch {
-      if (current() && !append) results.value = [];
-    } finally {
-      if (current()) searching.value = false;
-    }
-  });
+  latest.cancel();
+  const r = searchMaterials({ ...params(), offset: append ? results.value.length : 0 });
+  results.value = append ? [...results.value, ...r] : r;
+  more.value = r.length === 60;
 }
 watch([q, scope, bigId, smallId, () => cats.mine], () => {
   if (!hasQuery.value) {
     latest.cancel();
     results.value = [];
     more.value = false;
-    searching.value = false;
     return;
   }
   latest.later(() => search());
@@ -75,17 +66,32 @@ const jump = ref('');
 const saved = JSON.parse(sessionStorage.getItem('mir_pick_pos') || 'null');
 
 onMounted(async () => {
-  try {
-    tree.value = await api.get('/api/tree');
-    floor.value = tree.value.find((f) => f.id === saved?.floor) || tree.value[0] || null;
-    if (floor.value && saved?.row != null) {
-      const r = floor.value.rows.find((x) => x.row === saved.row);
-      if (r) await openRow(r, saved.level);
-    }
-  } catch (e) {
-    error.value = e.message;
+  await loadBundle();
+  if (!bundle.ready) await refreshBundle(true);
+  else refreshBundle();
+  if (!bundle.ready) {
+    error.value = bundle.error || '这台手机上还没有离线资料。请在有网的地方打开一次，等首页显示“离线资料已更新”后再进库。';
+    return;
+  }
+  tree.value = locationTree();
+  floor.value = tree.value.find((f) => f.id === saved?.floor) || tree.value[0] || null;
+  if (floor.value && saved?.row != null) {
+    const r = floor.value.rows.find((x) => x.row === saved.row);
+    if (r) openRow(r, saved.level);
   }
 });
+// 资料包在后台更新了：当前看到的列表跟着刷新（位置不变）
+watch(
+  () => bundle.version,
+  () => {
+    error.value = '';
+    tree.value = locationTree();
+    if (floor.value) floor.value = tree.value.find((f) => f.id === floor.value.id) || tree.value[0] || null;
+    if (row.value?.shelves && floor.value) row.value = rowDetail(floor.value.id, row.value.row) || row.value;
+    if (level.value) levelItems.value = levelMaterials(level.value.id);
+    if (hasQuery.value) search();
+  },
+);
 
 function remember() {
   sessionStorage.setItem('mir_pick_pos', JSON.stringify({ floor: floor.value?.id, row: row.value?.row, level: level.value?.id }));
@@ -98,29 +104,19 @@ function pickFloor(f) {
   remember();
 }
 const single = computed(() => row.value?.shelves?.length === 1 && row.value.shelves[0].levels.length === 1);
-async function openRow(r, restoreLevel) {
+function openRow(r, restoreLevel) {
   level.value = null;
-  row.value = { row: r.row, label: r.label, kind: floor.value.kind, shelves: null };
+  row.value = rowDetail(floor.value.id, r.row) || { row: r.row, label: r.label, kind: floor.value.kind, shelves: [] };
   remember();
-  try {
-    row.value = await api.get('/api/tree/row', { floorId: floor.value.id, row: r.row });
-    // 堆放区一个堆放位只有一层：直接进去
-    const lv = restoreLevel ? row.value.shelves.flatMap((s) => s.levels).find((l) => l.id === restoreLevel) : single.value ? row.value.shelves[0].levels[0] : null;
-    if (lv) openLevel(lv, !!restoreLevel);
-  } catch (e) {
-    error.value = e.message;
-  }
+  // 堆放区一个堆放位只有一层：直接进去
+  const lv = restoreLevel ? row.value.shelves.flatMap((s) => s.levels).find((l) => l.id === restoreLevel) : single.value ? row.value.shelves[0].levels[0] : null;
+  if (lv) openLevel(lv, !!restoreLevel);
 }
-async function openLevel(l, restoring = false) {
+function openLevel(l, restoring = false) {
   level.value = l;
-  levelItems.value = null;
   remember();
-  if (!restoring) reportLevel(l.id);
-  try {
-    levelItems.value = await api.get('/api/materials', { levelId: l.id });
-  } catch (e) {
-    error.value = e.message;
-  }
+  if (!restoring) reportLevel(l.id); // 有网时看板上的小人往这走；没网就算了
+  levelItems.value = levelMaterials(l.id);
 }
 function up() {
   if (level.value && !single.value) level.value = null;
@@ -163,6 +159,7 @@ function lastText(m) {
 <template>
   <div class="m-page">
     <NavBar title="选择物料" left-text="返回" @click-left="emit('cancel')" />
+    <p v-if="bundle.ready" class="m-pad data-at muted small">离线资料：{{ fmtTime(bundle.at) }} 更新{{ bundle.loading ? ' · 正在更新…' : '' }}</p>
     <Tabs v-model:active="tab" shrink>
       <Tab title="按库位找" />
       <Tab title="搜索" />
@@ -255,7 +252,7 @@ function lastText(m) {
       <MyCategories v-model:show="showCats" />
       <div class="m-pad">
         <p v-if="!hasQuery" class="empty">输入几个字试试，比如“螺栓”“断路器”或“A03”；也可以只选一个类别</p>
-        <p v-else-if="!results.length && !searching" class="empty">没找到{{ q.trim() ? `“${q.trim()}”` : '' }}{{ scope === 'mine' && cats.mine.length ? '，可以切到“全部”再找找' : '' }}</p>
+        <p v-else-if="!results.length" class="empty">没找到{{ q.trim() ? `“${q.trim()}”` : '' }}{{ scope === 'mine' && cats.mine.length ? '，可以切到“全部”再找找' : '' }}</p>
         <button v-for="m in results" :key="m.id" class="m-card tap mat" :disabled="isTaken(m)" @click="emit('pick', m)">
           <i class="dot big" :class="isTaken(m) ? 'draft' : m.status"></i>
           <div class="grow">
@@ -267,13 +264,17 @@ function lastText(m) {
           <span v-if="isTaken(m)" class="tag blue">✓ 本次已登记</span>
           <span v-else class="tag warm">{{ locText(m.location, m.locationName) || '未分配' }}</span>
         </button>
-        <button v-if="more" class="m-btn block-more" :disabled="searching" @click="search(true)">{{ searching ? '加载中…' : '加载更多' }}</button>
+        <button v-if="more" class="m-btn block-more" @click="search(true)">加载更多</button>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.data-at {
+  padding-top: 6px;
+  font-size: 11.5px;
+}
 .filt {
   display: flex;
   gap: 8px;

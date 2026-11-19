@@ -2,7 +2,7 @@
 import { ref, onMounted, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NavBar, showConfirmDialog, showToast, showImagePreview, showDialog } from 'vant';
-import { api, fmtAgo, fmtQty, REJECT_TEXT, REJECT_TAG } from '@/api';
+import { api, fmtAgo, fmtQty, REJECT_TEXT, REJECT_TAG, net } from '@/api';
 import { draft, startDraft, reloadDraft } from './draft';
 import ResubmitForm from './ResubmitForm.vue';
 
@@ -126,7 +126,7 @@ function preview(it, i) {
 
     <div v-if="rec && (rec.canWithdraw || rec.canResubmit)" class="m-bar">
       <div class="inner">
-        <button v-if="rec.canWithdraw" class="m-btn" @click="withdraw">撤回这次巡检</button>
+        <button v-if="rec.canWithdraw" class="m-btn" :disabled="!net.online" @click="withdraw">{{ net.online ? '撤回这次巡检' : '撤回（需要联网）' }}</button>
         <button v-if="rec.canResubmit" class="m-btn primary" @click="reedit">修改并重新提交</button>
       </div>
     </div>

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted, watch, computed } from 'vue';
+import { ref, reactive, onMounted, watch, computed, nextTick } from 'vue';
 import { api, locText } from '@/api';
 import { rowShape, rowLabel } from '@shared/layout.js';
 import { toast, toastErr, confirm } from '@/ui';
@@ -38,6 +38,45 @@ watch(() => f.row, () => Object.assign(f, { level: '', shelf: '' }));
 watch(() => f.big, () => (f.small = ''));
 function clearFilters() {
   Object.assign(f, { q: '', area: '', row: '', level: '', shelf: '', big: '', small: '' });
+  catQ.value = '';
+}
+// 类别也可以直接打字：大类、小类都能搜，选中后填进后面的两个下拉框
+const catQ = ref('');
+const catOpen = ref(false);
+const catActive = ref(0);
+const catMatches = computed(() => {
+  const k = catQ.value.trim().toLowerCase();
+  if (!k) return [];
+  const out = [];
+  for (const b of cats.value) {
+    if (b.name.toLowerCase().includes(k)) out.push({ key: `b${b.id}`, big: b.id, small: '', big_: b.name, small_: '', count: b.count });
+    for (const c of b.children) {
+      if (c.name.toLowerCase().includes(k)) out.push({ key: `s${c.id}`, big: b.id, small: c.id, big_: b.name, small_: c.name, count: c.count });
+    }
+  }
+  // 大类排前面，再是小类
+  return out.sort((x, y) => !!x.small_ - !!y.small_).slice(0, 30);
+});
+watch(catQ, () => {
+  catActive.value = 0;
+  catOpen.value = true;
+});
+async function pickCat(o) {
+  if (!o) return;
+  f.big = o.big;
+  await nextTick(); // 等“大类变了清空小类”跑完再填小类
+  f.small = o.small;
+  catQ.value = '';
+  catOpen.value = false;
+}
+function catKey(e) {
+  const n = catMatches.value.length;
+  if (e.key === 'ArrowDown' && n) catActive.value = (catActive.value + 1) % n;
+  else if (e.key === 'ArrowUp' && n) catActive.value = (catActive.value - 1 + n) % n;
+  else if (e.key === 'Enter') pickCat(catMatches.value[catActive.value]);
+  else if (e.key === 'Escape') catOpen.value = false;
+  else return;
+  e.preventDefault();
 }
 const page = ref(1);
 const size = 50;
@@ -108,9 +147,10 @@ async function applyBatch(clear = false) {
 }
 
 // ---- 按库位放物料：选一个货架层，看上面有什么，往上放 ----
-const byLoc = ref(null); // { code, list, adding }
+const BYLOC_SIZE = 20;
+const byLoc = ref(null); // { code, list, total, page, adding }
 async function openByLoc(code = '') {
-  byLoc.value = { code, list: null, adding: false };
+  byLoc.value = { code, list: null, total: 0, page: 1, adding: false };
   if (code) loadByLoc();
 }
 async function loadByLoc() {
@@ -118,10 +158,22 @@ async function loadByLoc() {
   if (!b?.code) return;
   b.list = null;
   try {
-    b.list = (await api.get('/api/admin/materials', { location: b.code, size: 200 })).rows;
+    const r = await api.get('/api/admin/materials', { location: b.code, page: b.page, size: BYLOC_SIZE });
+    // 拿下最后一页的最后一种后，这一页空了：退回最后一页
+    if (!r.rows.length && b.page > 1) {
+      b.page = Math.ceil(r.total / BYLOC_SIZE) || 1;
+      return loadByLoc();
+    }
+    b.list = r.rows;
+    b.total = r.total;
   } catch (e) {
     toastErr(e);
   }
+}
+function byLocPage(p) {
+  byLoc.value.page = p;
+  loadByLoc();
+  document.querySelector('.byloc .drawer-body')?.scrollTo({ top: 0 });
 }
 async function takeOff(m) {
   try {
@@ -378,6 +430,25 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
         </div>
         <div class="fgroup" title="按类别筛选">
           <span class="flabel">类别</span>
+          <div class="catq">
+            <input
+              v-model="catQ"
+              class="input fsel"
+              placeholder="输入类别名找"
+              aria-label="输入类别名找"
+              autocomplete="off"
+              @focus="catOpen = true"
+              @blur="catOpen = false"
+              @keydown="catKey"
+            />
+            <ul v-if="catOpen && catQ.trim()" class="catq-list" role="listbox">
+              <li v-for="(o, i) in catMatches" :key="o.key" role="option" :aria-selected="i === catActive" :class="{ on: i === catActive }" @mousedown.prevent="pickCat(o)" @mouseenter="catActive = i">
+                <span class="grow ellipsis"><template v-if="o.small_"><span class="muted">{{ o.big_ }} › </span>{{ o.small_ }}</template><b v-else>{{ o.big_ }}</b><span v-if="!o.small_" class="muted small">（整个大类）</span></span>
+                <span class="muted small num">{{ o.count }}</span>
+              </li>
+              <li v-if="!catMatches.length" class="muted none">没有叫“{{ catQ.trim() }}”的类别</li>
+            </ul>
+          </div>
           <select v-model="f.big" class="select fsel">
             <option value="">全部</option>
             <option value="none">未分类</option>
@@ -451,7 +522,7 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
 
     <Transition name="fade"><div v-if="byLoc" class="mask" @click="byLoc = null"></div></Transition>
     <Transition name="slide">
-      <div v-if="byLoc" class="drawer">
+      <div v-if="byLoc" class="drawer byloc">
         <div class="drawer-head">
           <h3>按库位放物料</h3>
           <button type="button" class="x" aria-label="关闭" @click="byLoc = null">×</button>
@@ -459,10 +530,10 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
         <div class="drawer-body">
           <div class="field">
             <label for="bl-loc">库位</label>
-            <LocationPicker id="bl-loc" v-model="byLoc.code" @update:model-value="(byLoc.adding = false), loadByLoc()" />
+            <LocationPicker id="bl-loc" v-model="byLoc.code" @update:model-value="(byLoc.adding = false), (byLoc.page = 1), loadByLoc()" />
           </div>
           <template v-if="byLoc.code">
-            <p class="m-sec">{{ byLoc.code }} 上的物料<span v-if="byLoc.list"> · {{ byLoc.list.length }} 种</span></p>
+            <p class="m-sec">{{ byLoc.code }} 上的物料<span v-if="byLoc.total"> · {{ byLoc.total }} 种</span></p>
             <p v-if="!byLoc.list" class="muted small">加载中…</p>
             <p v-else-if="!byLoc.list.length" class="muted small">这一层还没有物料。</p>
             <div v-for="m in byLoc.list || []" :key="m.id" class="onlv">
@@ -472,9 +543,13 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
               </div>
               <button class="btn sm ghost" @click="takeOff(m)">拿下</button>
             </div>
-            <PlaceMaterial v-if="byLoc.adding" :key="byLoc.code" :levels="[{ code: byLoc.code }]" @done="placed" @cancel="byLoc.adding = false" />
-            <button v-else class="btn" style="margin-top: 10px" @click="byLoc.adding = true">＋ 往这一层放物料</button>
           </template>
+        </div>
+        <Pager v-if="byLoc.code && byLoc.total > BYLOC_SIZE" class="byloc-pager" compact :page="byLoc.page" :size="BYLOC_SIZE" :total="byLoc.total" unit="种" @update:page="byLocPage" />
+        <!-- 放物料的按钮和表单固定在抽屉最下面，上面的物料再多也不用往下翻 -->
+        <div v-if="byLoc.code" class="byloc-foot">
+          <PlaceMaterial v-if="byLoc.adding" :key="byLoc.code" :levels="[{ code: byLoc.code }]" @done="placed" @cancel="byLoc.adding = false" />
+          <button v-else class="btn primary" style="width: 100%" @click="byLoc.adding = true">＋ 往这一层放物料</button>
         </div>
       </div>
     </Transition>
@@ -526,6 +601,44 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
   color: var(--ink3);
   margin-right: 2px;
 }
+.catq {
+  position: relative;
+}
+.catq .input.fsel {
+  width: 130px;
+  padding: 0 10px;
+}
+.catq-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  width: 280px;
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel);
+  border-radius: 10px;
+  box-shadow: var(--sh-pop);
+}
+.catq-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  min-width: 0;
+}
+.catq-list li.on {
+  background: var(--fill);
+}
+.catq-list li.none {
+  cursor: default;
+}
 .fsel {
   height: 30px;
   width: auto;
@@ -556,6 +669,17 @@ tr.picked td {
 .m-sec {
   font-weight: 600;
   margin: 14px 0 8px;
+}
+.byloc-pager {
+  border-radius: 0;
+  padding: 8px 22px;
+}
+.byloc-foot {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
 }
 .onlv {
   display: flex;

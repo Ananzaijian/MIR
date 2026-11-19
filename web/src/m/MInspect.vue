@@ -2,8 +2,10 @@
 import { ref, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { NavBar, showConfirmDialog, showDialog, showToast, showLoadingToast, closeToast } from 'vant';
-import { api, fmtQty, fmtClock } from '@/api';
+import { fmtQty, fmtClock, net } from '@/api';
 import { draft, startDraft, clearDraft, reloadDraft } from './draft';
+import { enqueue } from './offline/queue.js';
+import { photoSrc, dropPhoto } from './offline/photos.js';
 import MaterialPicker from './MaterialPicker.vue';
 import ItemForm from './ItemForm.vue';
 import Figure from '@/components/Figure.vue';
@@ -42,6 +44,7 @@ function onSave({ qty, photos }) {
     material: { id: m.id, code: m.code, name: m.name, spec: m.spec, unit: m.unit, location: m.location, locationName: m.locationName, lastAt: m.lastAt, lastUser: m.lastUser, lastByMe: m.lastByMe, myRejected: m.myRejected },
     qty,
     photos,
+    at: Date.now(), // 在手机上登记的时间
   };
   if (e.index >= 0) draft.data.items[e.index] = row;
   else draft.data.items.push(row);
@@ -62,7 +65,7 @@ async function removeItem(i) {
   } catch {
     return;
   }
-  for (const p of it.photos) api.del(`/api/photos/${p.id}`).catch(() => {});
+  for (const p of it.photos) dropPhoto(p);
   draft.data.items.splice(i, 1);
 }
 
@@ -72,7 +75,7 @@ async function discard() {
   } catch {
     return;
   }
-  for (const it of items.value) for (const p of it.photos) api.del(`/api/photos/${p.id}`).catch(() => {});
+  for (const it of items.value) for (const p of it.photos) dropPhoto(p);
   clearDraft();
   router.replace('/m');
 }
@@ -82,30 +85,40 @@ async function submit() {
   try {
     await showConfirmDialog({
       title: `提交 ${items.value.length} 条记录？`,
-      message: '当天内可以撤回后重新提交。',
+      message: net.online ? '当天内可以撤回后重新提交。' : '现在没网，先存在这台手机上，回到有网的地方会自动上传。',
       confirmButtonText: '提交',
     });
   } catch {
     return;
   }
-  showLoadingToast({ message: '提交中…', forbidClick: true, duration: 0 });
-  let r;
+  showLoadingToast({ message: '保存中…', forbidClick: true, duration: 0 });
+  const n = items.value.length;
   try {
-    r = await api.post('/api/inspections', {
+    await enqueue({
       startedAt: draft.data.startedAt,
-      replaceId: draft.data.replaceId || undefined,
-      items: items.value.map((i) => ({ materialId: i.material.id, qty: i.qty, photoIds: i.photos.map((p) => p.id) })),
+      replaceId: draft.data.replaceId,
+      items: items.value.map((i) => ({
+        materialId: i.material.id,
+        name: i.material.name,
+        location: i.material.location,
+        unit: i.material.unit,
+        qty: i.qty,
+        at: i.at || Date.now(),
+        photos: i.photos.map((p) => (p.localId ? { localId: p.localId, takenAt: p.takenAt } : { id: p.id, thumb: p.thumb, url: p.url })),
+      })),
     });
   } catch (e) {
     closeToast();
-    showDialog({ title: '提交失败', message: e.message });
+    showDialog({ title: '保存失败', message: '手机存储出错：' + (e?.message || e) });
     return;
   }
   closeToast();
-  const n = items.value.length;
   clearDraft();
-  await showDialog({ title: `已提交 ${n} 条`, message: r.covered ? `辛苦了！其中 ${r.covered} 条之前被驳回的记录也随之处理完了。` : '辛苦了！' }).catch(() => {});
-  router.replace(`/m/record/${r.id}`);
+  await showDialog({
+    title: `已提交 ${n} 条`,
+    message: net.online ? '辛苦了！正在上传，首页能看到上传进度。' : '辛苦了！现在没网，记录存在这台手机上，回到有网的地方会自动上传。\n上传完之前不要关闭或刷新本页。',
+  }).catch(() => {});
+  router.replace('/m');
 }
 </script>
 
@@ -124,7 +137,7 @@ async function submit() {
       <template v-else>
         <p class="m-section">已登记 {{ items.length }} 条 · 草稿自动保存在这台手机上</p>
         <div v-for="(it, i) in items" :key="it.material.id" class="m-card item" @click="edit(i)">
-          <img class="m-thumb" :src="it.photos[0]?.thumb" alt="" />
+          <img class="m-thumb" :src="photoSrc(it.photos[0])" alt="" />
           <div class="grow">
             <p class="name ellipsis">{{ it.material.name }}</p>
             <p class="muted small ellipsis">{{ it.material.location }} · {{ it.material.spec }}</p>

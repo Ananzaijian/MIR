@@ -1,7 +1,7 @@
 // 巡检的核心业务：提交、撤回、驳回、重交、自动结案、明细视图。路由、种子数据和测试共用。
-import { db, audit, bad, dayStart, getSettings, HttpError } from './db.js';
+import { db, audit, bad, dayStart, getSettings, HttpError, OFFLINE_AFTER } from './db.js';
 import { photoView, deletePhoto } from './photos.js';
-import { materialStatus, worstStatus } from '../../shared/rules.js';
+import { materialStatus, levelStatus } from '../../shared/rules.js';
 import { CATEGORY_COLS, CATEGORY_JOIN } from './categories.js';
 
 /** “有效记录”的条件：巡检未撤回，且该条没被驳回过（驳回待重交、已重交、已被覆盖的都作废） */
@@ -12,15 +12,40 @@ export const PENDING = `ins.status = 'submitted' AND it.status = 'rejected'`;
 export const MATERIAL_COLS = `m.id, m.code, m.name, m.spec, m.unit, m.remark, m.shelf_level_id AS levelId, sl.code AS location, lsh.name AS locationName, ${CATEGORY_COLS}`;
 export const MATERIAL_FROM = `materials m LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id LEFT JOIN shelves lsh ON lsh.id = sl.shelf_id ${CATEGORY_JOIN}`;
 
-/** 该物料上一次有效登记的数量 */
-export function prevQty(materialId, excludeInspectionId = 0) {
+/** 该物料在 before（巡检时间）及以前、上一次有效登记的数量 */
+export function prevQty(materialId, excludeInspectionId = 0, before = Number.MAX_SAFE_INTEGER) {
   const r = db
     .prepare(
       `SELECT it.qty FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
-       WHERE it.material_id = ? AND ins.id != ? AND ${VALID} ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1`,
+       WHERE it.material_id = ? AND ins.id != ? AND ins.submitted_at <= ? AND ${VALID} ORDER BY ins.submitted_at DESC, it.id DESC LIMIT 1`,
     )
-    .get(materialId, excludeInspectionId);
+    .get(materialId, excludeInspectionId, before);
   return r ? r.qty : null;
+}
+
+/** 离线记录晚到、插在别人更晚的记录前面时：那条更晚记录的“上次数量”改成这条 */
+function relinkNext(materialId, inspectionId, at, qty) {
+  const next = db
+    .prepare(
+      `SELECT it.id FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+       WHERE it.material_id = ? AND ins.id != ? AND ins.submitted_at > ? AND ${VALID} ORDER BY ins.submitted_at, it.id LIMIT 1`,
+    )
+    .get(materialId, inspectionId, at);
+  if (next) db.prepare('UPDATE inspection_items SET prev_qty = ? WHERE id = ?').run(qty, next.id);
+}
+
+/**
+ * 手机上记的时间换成服务器时间。clientNow 是手机发这个请求时的时钟：它和服务器时间的差当作手机钟的偏差，
+ * 手机上记的时间都减掉偏差；结果不晚于服务器现在。没传 clientNow 就当没有偏差。
+ */
+export function clientClock(clientNow, now = Date.now()) {
+  const n = Number(clientNow);
+  const skew = Number.isFinite(n) && n > 0 ? Math.round(n - now) : 0;
+  const fix = (t, fallback = now) => {
+    const x = Number(t);
+    return Number.isFinite(x) && x > 0 ? Math.min(now, Math.round(x - skew)) : fallback;
+  };
+  return { skew, fix };
 }
 
 function checkQty(q) {
@@ -81,14 +106,27 @@ export function reopenCovered(materialIds, now = Date.now()) {
 }
 
 /**
- * 提交一次巡检。payload = { startedAt, items: [{ materialId, qty, photoIds }], replaceId? }
+ * 提交一次巡检。payload = { clientId, clientNow, startedAt, submittedAt, items: [{ materialId, qty, at, photoIds }], replaceId? }
+ * - 手机端先存本地、有网再传（可能隔了几个小时）：巡检时间用手机上的 submittedAt（按 clientNow 校正手机钟偏差），
+ *   服务器收到的时间另记；同一个 clientId 重复提交（断网重试）只入库一次。
+ * - 物料在这期间被删除的，那条跳过，在 skipped 里返回；其余照常入库。
  * replaceId：当天撤回后重新提交，覆盖原巡检。
  */
 export function submitInspection(user, payload, now = Date.now()) {
   const items = payload?.items;
   if (!Array.isArray(items) || !items.length) throw bad('至少登记一条物料');
   if (new Set(items.map((i) => i.materialId)).size !== items.length) throw bad('同一次巡检里物料不能重复');
+  const clientId = payload.clientId ? String(payload.clientId).slice(0, 64) : null;
+  if (clientId) {
+    const dup = db.prepare('SELECT id FROM inspections WHERE user_id = ? AND client_id = ?').get(user.id, clientId);
+    if (dup) return { id: dup.id, count: db.prepare('SELECT COUNT(*) AS n FROM inspection_items WHERE inspection_id = ?').get(dup.id).n, covered: 0, skipped: [], duplicate: true };
+  }
+  const clock = clientClock(payload.clientNow, now);
+  const at = clock.fix(payload.submittedAt);
+  const startedAt = Math.min(clock.fix(payload.startedAt, at), at);
+  const offline = now - at > OFFLINE_AFTER ? 1 : 0;
   const stale = [];
+  const skipped = [];
 
   const result = db.transaction(() => {
     let inspId = 0;
@@ -99,11 +137,17 @@ export function submitInspection(user, payload, now = Date.now()) {
       if (dayStart(old.submitted_at) !== dayStart(now)) throw bad('已过当天，不能重新提交');
       inspId = old.id;
     }
-    const prepared = items.map((it) => {
-      const m = db.prepare('SELECT id, name FROM materials WHERE id = ? AND deleted = 0').get(it.materialId);
-      if (!m) throw bad('物料不存在或已删除');
-      return { m, qty: checkQty(it.qty), photos: loadPhotos(user, it.photoIds, inspId || -1) };
-    });
+    const prepared = items
+      .map((it) => {
+        const m = db.prepare('SELECT id, name FROM materials WHERE id = ? AND deleted = 0').get(it.materialId);
+        if (!m) {
+          skipped.push({ materialId: Number(it.materialId) || null, reason: '物料已在系统里删除' });
+          return null;
+        }
+        return { m, qty: checkQty(it.qty), at: Math.min(clock.fix(it.at, at), at), photos: loadPhotos(user, it.photoIds, inspId || -1) };
+      })
+      .filter(Boolean);
+    if (!prepared.length) return { id: null, count: 0, covered: 0 };
 
     if (inspId) {
       const before = db.prepare('SELECT id, material_id, qty FROM inspection_items WHERE inspection_id = ?').all(inspId);
@@ -112,27 +156,30 @@ export function submitInspection(user, payload, now = Date.now()) {
         if (!keep.has(r.id)) stale.push(r.id);
       }
       db.prepare('DELETE FROM inspection_items WHERE inspection_id = ?').run(inspId);
-      db.prepare(`UPDATE inspections SET status = 'submitted', submitted_at = ? WHERE id = ?`).run(now, inspId);
+      db.prepare(`UPDATE inspections SET status = 'submitted', submitted_at = ?, received_at = ?, clock_skew = ?, offline = ?, client_id = ? WHERE id = ?`).run(at, now, clock.skew, offline, clientId, inspId);
       audit(user.id, 'resubmit', 'inspection', inspId, { before });
     } else {
       inspId = Number(
-        db.prepare('INSERT INTO inspections (user_id, started_at, submitted_at) VALUES (?,?,?)').run(user.id, Math.min(Number(payload.startedAt) || now, now), now).lastInsertRowid,
+        db
+          .prepare('INSERT INTO inspections (user_id, started_at, submitted_at, received_at, client_id, clock_skew, offline) VALUES (?,?,?,?,?,?,?)')
+          .run(user.id, startedAt, at, now, clientId, clock.skew, offline).lastInsertRowid,
       );
-      audit(user.id, 'submit', 'inspection', inspId, { items: items.length });
+      audit(user.id, 'submit', 'inspection', inspId, { items: prepared.length, ...(offline ? { offline: true } : {}), ...(skipped.length ? { skipped: skipped.length } : {}) });
     }
 
-    const insItem = db.prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at) VALUES (?,?,?,?,?)`);
+    const insItem = db.prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at, at) VALUES (?,?,?,?,?,?)`);
     const attach = db.prepare('UPDATE photos SET item_id = ?, material_id = ? WHERE id = ?');
     for (const p of prepared) {
-      const itemId = insItem.run(inspId, p.m.id, p.qty, prevQty(p.m.id, inspId), now).lastInsertRowid;
+      const itemId = insItem.run(inspId, p.m.id, p.qty, prevQty(p.m.id, inspId, at), now, p.at).lastInsertRowid;
       for (const ph of p.photos) attach.run(itemId, p.m.id, ph.id);
+      relinkNext(p.m.id, inspId, at, p.qty);
     }
     const covered = autoClose(prepared.map((p) => p.m.id), now);
     return { id: inspId, count: prepared.length, covered };
   })();
 
   for (const pid of stale) deletePhoto(pid);
-  return result;
+  return { ...result, skipped };
 }
 
 /** 这次巡检里有没有被驳回过的记录，或者本身是重交产生的记录（这两种都不能撤回） */
@@ -234,11 +281,11 @@ export function resubmitItem(user, itemId, payload, now = Date.now()) {
     if (!db.prepare('SELECT 1 FROM materials WHERE id = ? AND deleted = 0').get(it.material_id)) throw bad('物料已删除，不用重交了');
     const qty = checkQty(payload?.qty);
     const photos = loadPhotos(user, payload?.photoIds, -1);
-    const inspId = Number(db.prepare('INSERT INTO inspections (user_id, started_at, submitted_at) VALUES (?,?,?)').run(user.id, now, now).lastInsertRowid);
+    const inspId = Number(db.prepare('INSERT INTO inspections (user_id, started_at, submitted_at, received_at) VALUES (?,?,?,?)').run(user.id, now, now, now).lastInsertRowid);
     const newId = Number(
       db
-        .prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at) VALUES (?,?,?,?,?)`)
-        .run(inspId, it.material_id, qty, prevQty(it.material_id, inspId), now).lastInsertRowid,
+        .prepare(`INSERT INTO inspection_items (inspection_id, material_id, qty, prev_qty, updated_at, at) VALUES (?,?,?,?,?,?)`)
+        .run(inspId, it.material_id, qty, prevQty(it.material_id, inspId), now, now).lastInsertRowid,
     );
     for (const p of photos) db.prepare('UPDATE photos SET item_id = ?, material_id = ? WHERE id = ?').run(newId, it.material_id, p.id);
     db.prepare(`UPDATE inspection_items SET status = 'resubmitted', resubmit_item_id = ?, closed_at = ?, updated_at = ? WHERE id = ?`).run(newId, now, now, itemId);
@@ -384,9 +431,10 @@ export function locationStatus(userId, now = Date.now(), ids) {
     byMaterial.set(r.id, { status, lastAt: r.lastAt, lastUser: r.lastUser, lastUserId: r.lastUserId, myRejected: r.rejected });
     if (r.levelId) {
       if (!lists.has(r.levelId)) lists.set(r.levelId, []);
-      lists.get(r.levelId).push(status);
+      lists.get(r.levelId).push({ lastAt: r.lastAt, rejected: r.rejected });
     }
   }
-  const byLevel = new Map([...lists].map(([id, list]) => [id, worstStatus(list)]));
+  // 库位只看有没有人来过（见 levelStatus），不要求每种物料都巡到
+  const byLevel = new Map([...lists].map(([id, list]) => [id, levelStatus(list, now, days)]));
   return { byMaterial, byLevel };
 }

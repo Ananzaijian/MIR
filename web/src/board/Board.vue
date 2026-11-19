@@ -1,19 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import * as echarts from 'echarts/core';
-import { LineChart } from 'echarts/charts';
-import { GridComponent, TooltipComponent } from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
-import { api, session, withQuery, fmtAgo, fmtQty, fmtDelta, fmtTime, STATUS_TEXT } from '@/api';
+import { api, session, withQuery, fmtAgo, fmtQty, fmtTime, STATUS_TEXT } from '@/api';
 import { viewPhoto, toast } from '@/ui';
 import Warehouse from './Warehouse.vue';
 import AutoPager from './AutoPager.vue';
 import { useLive } from './live.js';
 import Figure from '@/components/Figure.vue';
 import PlaceMaterial from '@/components/PlaceMaterial.vue';
-
-echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
 const route = useRoute();
 const router = useRouter();
@@ -85,7 +79,6 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(t1);
   clearInterval(t2);
-  chart.value?.dispose();
 });
 
 const floor = computed(() => data.value?.floors.find((f) => f.id === floorId.value) || null);
@@ -160,57 +153,56 @@ function spark(history) {
   return { line: pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' '), last: pts[pts.length - 1] };
 }
 
-// ---- 30 天趋势 ----
-const chartEl = ref(null);
-const chart = shallowRef(null);
-function drawChart() {
-  if (!chartEl.value || !data.value) return;
-  if (!chart.value) chart.value = echarts.init(chartEl.value);
-  const tr = data.value.stats.trend;
-  chart.value.setOption({
-    animation: false,
-    grid: { left: 4, right: 8, top: 10, bottom: 2, containLabel: true },
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: '#fff',
-      borderColor: '#e2e2df',
-      textStyle: { color: '#171717', fontSize: 12 },
-      formatter: (p) => `${p[0].axisValue}<br/><b>${p[0].value}</b> 条 · ${tr[p[0].dataIndex].users} 人`,
-    },
-    xAxis: {
-      type: 'category',
-      data: tr.map((d) => d.date.slice(5)),
-      boundaryGap: false,
-      axisLine: { lineStyle: { color: '#e2e2df' } },
-      axisTick: { show: false },
-      axisLabel: { color: '#9a9a97', fontSize: 10.5, interval: 6 },
-    },
-    yAxis: { type: 'value', minInterval: 1, splitNumber: 3, axisLabel: { color: '#9a9a97', fontSize: 10.5 }, splitLine: { lineStyle: { color: '#f3f3f2' } } },
-    series: [
-      {
-        type: 'line',
-        data: tr.map((d) => d.items),
-        symbol: 'circle',
-        symbolSize: 4,
-        lineStyle: { width: 1.6, color: '#171717' },
-        itemStyle: { color: '#171717' },
-        areaStyle: { color: 'rgba(23,23,23,0.04)' },
-      },
-    ],
-  });
-  chart.value.resize();
+// ---- 巡检员卡片、巡检日历 ----
+// 有人提交 / 重交 / 撤回 / 被驳回时（SSE 推 records），停 1 秒再单独重取这一块；刚更新的卡片闪一下
+const flash = ref(new Set());
+let peopleTimer, flashTimer;
+watch(live.records, () => {
+  clearTimeout(peopleTimer);
+  peopleTimer = setTimeout(async () => {
+    try {
+      const r = await get('/api/board/people');
+      if (!data.value) return;
+      const before = new Map(data.value.cards.map((c) => [c.id, c.last?.at || 0]));
+      flash.value = new Set(r.cards.filter((c) => (c.last?.at || 0) > (before.get(c.id) ?? 0)).map((c) => c.id));
+      data.value.cards = r.cards;
+      data.value.calendar = r.calendar;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => (flash.value = new Set()), 2500);
+    } catch {}
+  }, 1000);
+});
+onUnmounted(() => {
+  clearTimeout(peopleTimer);
+  clearTimeout(flashTimer);
+});
+const onlineIds = computed(() => new Set(live.people.value.filter((p) => p.online).map((p) => p.id)));
+// 最近一次：今天、昨天写几点；更早的写日期时间和几天前
+function lastText(at) {
+  const ago = fmtAgo(at);
+  return ago.includes(':') ? ago : `${fmtTime(at)}（${ago}）`;
 }
-watch(data, () => nextTick(drawChart));
-const onResize = () => chart.value?.resize();
-onMounted(() => window.addEventListener('resize', onResize));
-onUnmounted(() => window.removeEventListener('resize', onResize));
-
-// 右侧列表的翻页信息（显示在标题旁）
-const pg = ref({ uncovered: null, rejected: null, top: null });
-const pgText = (k) => (pg.value[k]?.pages > 1 ? `${pg.value[k].page} / ${pg.value[k].pages}` : '');
-// 变化比例：100% 以内保留一位小数里有意义的部分，大的取整
-const fmtPct = (p) => (p >= 100 ? Math.round(p) : Math.round(p * 10) / 10) + '%';
-const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+// 超期的大类：最多写 2 个，按天数从多到少
+function overdueText(list) {
+  const shown = list.slice(0, 2).map((b) => `${b.name} ${b.days == null ? '从未巡检' : `${b.days} 天`}`);
+  return shown.join('、') + (list.length > 2 ? ` 等 ${list.length} 个` : '');
+}
+const cardPg = ref(null);
+// 日历：格子颜色按巡的种数分 4 档（相对这 30 天里最多的一天）
+const calMax = computed(() => Math.max(1, ...(data.value?.calendar.rows.flatMap((r) => r.days) || [])));
+function cellClass(v) {
+  if (v < 0) return 'c-rej';
+  if (!v) return 'c-none';
+  return 'c-g' + Math.min(4, Math.ceil((v / calMax.value) * 4));
+}
+function cellTitle(name, date, v) {
+  return `${name} · ${date}：${v > 0 ? `巡了 ${v} 种` : v < 0 ? '交了记录，但全被驳回' : '没去'}`;
+}
+const calTicks = computed(() => {
+  const d = data.value?.calendar.dates || [];
+  // 每周标一个日期，最后一格写“今天”（离前一个标注太近就只写今天）
+  return d.map((x, i) => (i === d.length - 1 ? '今天' : i % 7 === 0 && d.length - 1 - i >= 4 ? x.slice(5) : ''));
+});
 const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 </script>
 
@@ -276,74 +268,52 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 
       <!-- 统计栏 -->
       <aside class="stats">
+        <section class="card blk people">
+          <h2>巡检员 <span class="h-sub">负责的大类超过 {{ data.overdueDays }} 天没人去会标红</span><span v-if="cardPg?.pages > 1" class="pg num">{{ cardPg.page }} / {{ cardPg.pages }}</span></h2>
+          <AutoPager v-if="data.cards.length" class="cards" :items="data.cards" :interval="10000" @info="cardPg = $event">
+            <template #default="{ item: c }">
+              <li class="pc" :class="{ flash: flash.has(c.id), late: c.overdue.length }">
+                <div class="pc-h">
+                  <i class="on-dot" :class="{ on: onlineIds.has(c.id) }" :title="onlineIds.has(c.id) ? '在线' : '不在线'"></i>
+                  <b>{{ c.name }}</b>
+                  <span class="pc-sub">{{ c.bigs ? `负责 ${c.bigs} 个大类` : '未分配大类' }}</span>
+                  <span class="grow"></span>
+                  <span v-if="c.rejected" class="tag red">有 {{ c.rejected }} 条被驳回</span>
+                </div>
+                <div class="pc-b">
+                  <div class="grow" style="min-width: 0">
+                    <p v-if="c.last" class="pc-last">
+                      最近一次 <b>{{ lastText(c.last.at) }}</b><template v-if="c.last.floors.length"> · {{ c.last.floors.join('、') }} 区</template> · 巡了 <b class="num">{{ c.last.count }}</b> 种<span v-if="c.last.offline" class="pc-sub"> · 离线补传</span>
+                    </p>
+                    <p v-else class="pc-last muted">还没有巡检记录</p>
+                    <p v-if="c.overdue.length" class="pc-late">超期：{{ overdueText(c.overdue) }}</p>
+                  </div>
+                  <div v-if="c.last?.photos.length" class="pc-ph">
+                    <img v-for="(ph, i) in c.last.photos" :key="ph.thumb" :src="ph.thumb" alt="巡检照片" @click="viewPhoto(c.last.photos.map((x) => x.url), i)" />
+                  </div>
+                </div>
+              </li>
+            </template>
+          </AutoPager>
+          <ul v-else class="list"><li class="ok">还没有在用的巡检员</li></ul>
+        </section>
+
         <section class="card blk fixed">
-          <h2>今日进度</h2>
-          <div class="two">
-            <div>
-              <p class="big num">{{ data.stats.today.activeInspectors }}<small> / {{ data.stats.today.inspectors }} 人</small></p>
-              <div class="bar"><i :style="{ width: pct(data.stats.today.activeInspectors, data.stats.today.inspectors) + '%' }"></i></div>
-              <p class="cap">已巡检人数</p>
+          <h2>巡检日历 <span class="h-sub">近 30 天 · 每格一天</span></h2>
+          <div v-if="data.calendar.rows.length" class="cal">
+            <div v-for="r in data.calendar.rows" :key="r.id" class="cal-r">
+              <span class="cal-n ellipsis">{{ r.name }}</span>
+              <div class="cal-g">
+                <i v-for="(v, i) in r.days" :key="i" :class="cellClass(v)" :title="cellTitle(r.name, data.calendar.dates[i], v)"></i>
+              </div>
             </div>
-            <div>
-              <p class="big num">{{ data.stats.today.doneMaterials }}<small> / {{ data.stats.today.materials }} 种</small></p>
-              <div class="bar"><i :style="{ width: pct(data.stats.today.doneMaterials, data.stats.today.materials) + '%' }"></i></div>
-              <p class="cap">已登记物料</p>
+            <div class="cal-r cal-axis">
+              <span class="cal-n"></span>
+              <div class="cal-g"><span v-for="(t, i) in calTicks" :key="i">{{ t }}</span></div>
             </div>
           </div>
-        </section>
-
-        <section class="card blk">
-          <h2>物料覆盖 <span class="h-sub">近 {{ data.overdueDays }} 天无人巡检</span><span v-if="pgText('uncovered')" class="pg num">{{ pgText('uncovered') }}</span></h2>
-          <p class="big num" :class="{ amber: data.stats.uncovered.count }">{{ data.stats.uncovered.count }}<small> / {{ data.stats.uncovered.total }} 种</small></p>
-          <AutoPager v-if="data.stats.uncovered.count" class="list" :items="data.stats.uncovered.list" @info="pg.uncovered = $event">
-            <template #default="{ item: m }">
-              <li>
-                <span class="grow ellipsis">{{ m.name }}</span>
-                <span class="loc num">{{ m.location || '未分配' }}</span>
-                <span class="when">{{ fmtAgo(m.lastAt) }}</span>
-              </li>
-            </template>
-          </AutoPager>
-          <ul v-else class="list"><li class="ok">全部物料都巡检到了</li></ul>
-        </section>
-
-        <section class="card blk chart-blk">
-          <h2>近 30 天每日巡检量 <span class="h-sub">条</span></h2>
-          <div ref="chartEl" class="chart"></div>
-        </section>
-
-        <section class="card blk">
-          <h2>今日驳回 <span class="h-sub">被驳回的记录作废，等巡检员重交</span><span v-if="pgText('rejected')" class="pg num">{{ pgText('rejected') }}</span></h2>
-          <div class="row" style="align-items: baseline; gap: 12px">
-            <p class="big num" :class="{ red: data.stats.rejected.today }">{{ data.stats.rejected.today }}<small> 条</small></p>
-            <span v-if="data.stats.rejected.todayPending" class="tag red">其中 {{ data.stats.rejected.todayPending }} 条待重交</span>
-            <span v-if="data.stats.rejected.open" class="tag">全部待重交 {{ data.stats.rejected.open }}</span>
-          </div>
-          <AutoPager v-if="data.stats.rejected.latest.length" class="list" :items="data.stats.rejected.latest" @info="pg.rejected = $event">
-            <template #default="{ item: p }">
-              <li :title="p.reason">
-                <i class="dot" :class="p.status === 'rejected' ? 'rejected' : 'done'"></i>
-                <span class="rej-n ellipsis">{{ p.name }}</span>
-                <span class="loc">{{ p.userName }}</span>
-                <span class="grow ellipsis rej-why">{{ p.reason }}</span>
-              </li>
-            </template>
-          </AutoPager>
-          <ul v-else class="list"><li class="ok">今天没有驳回</li></ul>
-        </section>
-
-        <section class="card blk">
-          <h2>数量变化最大 <span class="h-sub">近 7 天 · 变化 ≥ {{ data.changePct }}%</span><span v-if="pgText('top')" class="pg num">{{ pgText('top') }}</span></h2>
-          <AutoPager v-if="data.stats.top.length" class="list" :items="data.stats.top" @info="pg.top = $event">
-            <template #default="{ item: m }">
-              <li>
-                <span class="grow ellipsis">{{ m.name }} <span class="loc num">{{ m.location }}</span></span>
-                <span class="num muted">{{ fmtQty(m.prevQty) }} → {{ fmtQty(m.qty) }}</span>
-                <b class="num delta" :class="m.delta > 0 ? 'up' : 'down'" :title="`${fmtDelta(m.delta)} ${m.unit || ''}`">{{ m.pct == null ? '新增' : (m.delta > 0 ? '+' : '−') + fmtPct(m.pct) }}</b>
-              </li>
-            </template>
-          </AutoPager>
-          <ul v-else class="list"><li class="ok">近 7 天没有变化达到 {{ data.changePct }}% 的物料</li></ul>
+          <p v-else class="muted small">还没有在用的巡检员</p>
+          <p class="cal-key"><i class="c-none"></i>没去 <i class="c-g2"></i>去了（越深巡得越多） <i class="c-rej"></i>记录全被驳回</p>
         </section>
       </aside>
     </div>
@@ -654,14 +624,146 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
   text-align: right;
   flex: none;
 }
-.chart-blk {
+/* 巡检员卡片 */
+.people {
+  flex: 1 1 auto;
+}
+.cards {
+  flex: 1;
+  min-height: 0;
+}
+.cards :deep(ul) {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pc {
+  padding: 9px 8px;
+  margin: 0 -8px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  border-radius: 8px;
+  transition: background 0.6s;
+}
+.pc.flash {
+  background: #e6f4ea;
+}
+.pc-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.pc-sub {
+  color: var(--ink3);
+  font-size: 12px;
+}
+.on-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #cfcfcb;
+  flex: none;
+}
+.on-dot.on {
+  background: var(--green);
+}
+.pc-b {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 4px;
+}
+.pc-last {
+  color: var(--ink2);
+  line-height: 1.6;
+}
+.pc-late {
+  color: var(--red);
+  line-height: 1.6;
+}
+.pc-ph {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.pc-ph img {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: cover;
+  cursor: zoom-in;
+  background: var(--fill2);
+}
+
+/* 巡检日历 */
+.cal {
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
-  flex: 1.3 1 auto;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
 }
-.chart {
+.cal-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-n {
+  width: 52px;
+  flex: none;
+  font-size: 12px;
+  color: var(--ink2);
+}
+.cal-g {
   flex: 1;
-  min-height: 90px;
+  display: grid;
+  grid-template-columns: repeat(30, 1fr);
+  gap: 2px;
+}
+.cal-g i {
+  aspect-ratio: 1;
+  border-radius: 2px;
+}
+.cal-axis .cal-g span {
+  font-size: 10px;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: visible;
+}
+.cal-key {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink3);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.cal-key i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-left: 6px;
+}
+.c-none {
+  background: var(--fill2);
+}
+.c-g1 {
+  background: #bfe5cc;
+}
+.c-g2 {
+  background: #8fd0a6;
+}
+.c-g3 {
+  background: #5eb682;
+}
+.c-g4 {
+  background: #3c9662;
+}
+.c-rej {
+  background: var(--red);
 }
 
 .tip {

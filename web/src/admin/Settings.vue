@@ -108,7 +108,7 @@ async function purge() {
         <div class="set">
           <div>
             <b>超期未巡检</b>
-            <p class="muted small">物料超过这么多天没人巡检，看板和手机端的库位都标橙色。</p>
+            <p class="muted small">物料超过这么多天没人巡检，看板和手机端的库位都标橙色；巡检员负责的大类超过这么多天没人去，看板上他的卡片标红。</p>
           </div>
           <div class="ctl"><input v-model.number="s.overdue_days" class="input num" type="number" min="1" max="90" required /> <span class="muted">天</span></div>
         </div>
@@ -121,10 +121,10 @@ async function purge() {
         </div>
         <div class="set">
           <div>
-            <b>数量变化门槛</b>
-            <p class="muted small">看板“数量变化最大”只列这次和上次相比变化达到这个比例的物料，按比例从大到小排。从 0 变成有货也会列出。</p>
+            <b>手机时间可疑</b>
+            <p class="muted small">手机离线巡检，回到有网的地方才上传。上传时手机钟和服务器钟差超过这么多分钟，巡检明细里标“手机时间可疑”。多久才上传都不算可疑。</p>
           </div>
-          <div class="ctl"><input v-model.number="s.change_pct" class="input num" type="number" min="1" max="1000" required /> <span class="muted">%</span></div>
+          <div class="ctl"><input v-model.number="s.clock_skew_minutes" class="input num" type="number" min="1" max="1440" required /> <span class="muted">分钟</span></div>
         </div>
         <div class="set">
           <div><b>看板标题</b></div>

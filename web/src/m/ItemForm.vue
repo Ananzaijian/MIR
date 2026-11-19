@@ -1,8 +1,9 @@
 <script setup>
-// 登记一条记录：数量 + 1～3 张照片。
+// 登记一条记录：数量 + 1～3 张照片。照片拍完先压缩存在手机上（没网也能拍），提交后随巡检一起上传。
 import { ref, computed } from 'vue';
 import { NavBar, Loading, showToast, showImagePreview } from 'vant';
-import { api, locText } from '@/api';
+import { locText } from '@/api';
+import { savePhoto, dropPhoto, photoSrc, photoFull } from './offline/photos.js';
 
 const props = defineProps({
   material: { type: Object, required: true },
@@ -17,8 +18,9 @@ const emit = defineEmits(['save', 'cancel']);
 
 const qty = ref(props.qty === null ? '' : String(props.qty));
 const photos = ref(props.photos.map((p) => ({ ...p })));
-const added = []; // 本次新传的，取消时要删掉
-const removed = []; // 本次移除的，保存时才真正删除
+const added = []; // 本次新拍的，取消时要删掉
+const removed = []; // 本次移除的本地照片，保存时才真正删除（取消就还在）
+const pkey = (p) => p.localId || p.id;
 const uploading = ref(false);
 const fileInput = ref(null);
 
@@ -35,32 +37,32 @@ async function onFile(e) {
   uploading.value = true;
   let p;
   try {
-    p = await api.upload(`/api/photos?materialId=${props.material.id}`, file);
+    p = await savePhoto(file, props.material.id);
   } catch (err) {
-    showToast({ message: err.message, duration: 3000 });
+    showToast({ message: '照片存不下：' + (err?.message || err), duration: 3000 });
     return;
   } finally {
     uploading.value = false;
   }
-  added.push(p.id);
+  added.push(p);
   photos.value.push(p);
 }
 
-async function remove(p) {
-  photos.value = photos.value.filter((x) => x.id !== p.id);
-  const i = added.indexOf(p.id);
+function remove(p) {
+  photos.value = photos.value.filter((x) => pkey(x) !== pkey(p));
+  const i = added.findIndex((x) => pkey(x) === pkey(p));
   if (i >= 0) {
     added.splice(i, 1);
-    api.del(`/api/photos/${p.id}`).catch(() => {});
-  } else removed.push(p.id);
+    dropPhoto(p);
+  } else removed.push(p);
 }
 
 function preview(i) {
-  showImagePreview({ images: photos.value.map((p) => p.url), startPosition: i });
+  showImagePreview({ images: photos.value.map(photoFull), startPosition: i });
 }
 
 function cancel() {
-  for (const id of added) api.del(`/api/photos/${id}`).catch(() => {});
+  for (const p of added) dropPhoto(p);
   emit('cancel');
 }
 
@@ -68,8 +70,8 @@ function save() {
   const n = Number(qty.value);
   if (qty.value === '' || !Number.isFinite(n) || n < 0) return showToast('请填写数量');
   if (!photos.value.length) return showToast('至少拍一张照片');
-  if (uploading.value) return showToast('照片还在上传');
-  for (const id of removed) api.del(`/api/photos/${id}`).catch(() => {});
+  if (uploading.value) return showToast('照片还在处理');
+  for (const p of removed) dropPhoto(p); // 服务器上的旧照片不用管，重新提交时服务器会清掉没再用的
   emit('save', { qty: n, photos: photos.value });
 }
 </script>
@@ -94,8 +96,8 @@ function save() {
 
       <p class="m-section">现场照片（1～3 张）</p>
       <div class="grid">
-        <div v-for="(p, i) in photos" :key="p.id" class="tile">
-          <img :src="p.thumb" alt="现场照片" @click="preview(i)" />
+        <div v-for="(p, i) in photos" :key="pkey(p)" class="tile">
+          <img :src="photoSrc(p)" alt="现场照片" @click="preview(i)" />
           <button class="del" aria-label="删除照片" @click="remove(p)">×</button>
         </div>
         <button v-if="photos.length < 3" class="tile add" :disabled="uploading" @click="pickPhoto">
@@ -109,7 +111,8 @@ function save() {
           </template>
         </button>
       </div>
-      <p v-if="uploading" class="muted small" style="margin-top: 8px">正在上传并加水印…</p>
+      <p v-if="uploading" class="muted small" style="margin-top: 8px">正在处理照片…</p>
+      <p v-else class="muted small" style="margin-top: 8px">照片先存在这台手机上，提交后有网会自动上传。</p>
       <!-- capture 优先调起相机 -->
       <input ref="fileInput" type="file" accept="image/*" capture="environment" hidden @change="onFile" />
     </div>

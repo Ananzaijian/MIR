@@ -346,6 +346,8 @@ async function removeFloor() {
               预览 <span class="muted note">{{ isSpot ? `${shelves.length} 个堆放位` : `${normalized.rowTo - normalized.rowFrom + 1} 排 · ${shelves.length} 个架 · ${levelCount} 个库位` }}</span>
             </h2>
             <div class="row" style="gap: 6px">
+              <span v-if="dirty" class="tag amber">未保存</span>
+              <button class="btn sm primary" :disabled="saving || !dirty" @click="save">保存并生成货架</button>
               <div v-if="board.rotated" class="seg sm" title="看板上竖长的区域会横过来画（入口那头在左）；标注坐标按编辑方向填">
                 <button type="button" :class="{ on: !asBoard }" @click="asBoard = false">编辑方向</button>
                 <button type="button" :class="{ on: asBoard }" @click="asBoard = true">看板上</button>
@@ -358,9 +360,6 @@ async function removeFloor() {
           <p class="muted small foot">深色边是取货面 · 滚轮缩放，放大后拖动{{ cur.materials ? ` · 现有 ${cur.materials} 种物料，有物料的库位不能删` : '' }}</p>
           <div class="row" style="margin-top: 12px">
             <button class="btn danger" @click="removeFloor">{{ cur.id ? '删除区域' : '取消新增' }}</button>
-            <span class="grow"></span>
-            <span v-if="dirty" class="tag amber">未保存</span>
-            <button class="btn primary" :disabled="saving || !dirty" @click="save">保存并生成货架</button>
           </div>
         </section>
       </div>

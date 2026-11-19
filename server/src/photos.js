@@ -2,7 +2,7 @@ import sharp from 'sharp';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { db, PHOTO_DIR, fmtTime, fmtDate, getSettings, bad } from './db.js';
+import { db, PHOTO_DIR, fmtTime, fmtDate, getSettings, bad, OFFLINE_AFTER } from './db.js';
 
 // ---------- 水印 ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
@@ -23,8 +23,9 @@ function watermarkSvg(w, h, lines) {
 
 /**
  * 照片处理管线：压到长边 1600 → 叠水印 → 出缩略图 → 入库。不保留原图。
+ * takenAt：拍照时间（已按手机钟偏差校正）；水印写拍照时间，收到时已经过了 2 分钟以上的标“离线”。
  */
-export async function processPhoto(buffer, { user, material, now = Date.now() }) {
+export async function processPhoto(buffer, { user, material, now = Date.now(), takenAt = now, clientId = null }) {
   let meta;
   try {
     meta = await sharp(buffer).metadata();
@@ -35,7 +36,7 @@ export async function processPhoto(buffer, { user, material, now = Date.now() })
 
   const base = sharp(buffer).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true });
   const { data, info } = await base.toBuffer({ resolveWithObject: true });
-  const lines = [material.name, `${user.name} · ${fmtTime(now)}`];
+  const lines = [material.name, `${user.name} · ${fmtTime(takenAt)}${now - takenAt > OFFLINE_AFTER ? ' 离线' : ''}`];
   const marked = await sharp(data)
     .composite([{ input: watermarkSvg(info.width, info.height, lines), top: 0, left: 0 }])
     .jpeg({ quality: 80, mozjpeg: true })
@@ -51,8 +52,8 @@ export async function processPhoto(buffer, { user, material, now = Date.now() })
   fs.writeFileSync(path.join(PHOTO_DIR, thumbFile), thumb);
 
   const id = db
-    .prepare('INSERT INTO photos (user_id, material_id, file, thumb, uploaded_at) VALUES (?,?,?,?,?)')
-    .run(user.id, material.id, file, thumbFile, now).lastInsertRowid;
+    .prepare('INSERT INTO photos (user_id, material_id, file, thumb, uploaded_at, taken_at, client_id) VALUES (?,?,?,?,?,?,?)')
+    .run(user.id, material.id, file, thumbFile, now, takenAt, clientId).lastInsertRowid;
   return photoView(Number(id));
 }
 

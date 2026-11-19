@@ -184,6 +184,28 @@ const MIGRATIONS = [
   (db) => {
     if (!db.prepare('PRAGMA table_info(shelves)').all().some((c) => c.name === 'name')) db.exec(`ALTER TABLE shelves ADD COLUMN name TEXT NOT NULL DEFAULT ''`);
   },
+  // 8：离线巡检。巡检时间（submitted_at）改用手机上的时间（按手机钟偏差校正过），服务器收到的时间另记 received_at；
+  // client_id 防止断网重试时重复入库；clock_skew 是上传时手机钟比服务器快多少毫秒；offline 是收到时离巡检已经过了 2 分钟以上。
+  // 每条记录记登记时间（at），照片记拍照时间（taken_at）。users 记最近用的浏览器（last_ua）。
+  (db) => {
+    const add = (table, col, def) => {
+      if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+    };
+    add('inspections', 'received_at', 'INTEGER');
+    add('inspections', 'client_id', 'TEXT');
+    add('inspections', 'clock_skew', 'INTEGER NOT NULL DEFAULT 0');
+    add('inspections', 'offline', 'INTEGER NOT NULL DEFAULT 0');
+    add('inspection_items', 'at', 'INTEGER');
+    add('photos', 'taken_at', 'INTEGER');
+    add('photos', 'client_id', 'TEXT');
+    add('users', 'last_ua', 'TEXT');
+    add('users', 'last_ua_at', 'INTEGER');
+    db.exec(`
+      UPDATE inspections SET received_at = submitted_at WHERE received_at IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ins_client ON inspections(user_id, client_id) WHERE client_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_client ON photos(user_id, client_id) WHERE client_id IS NOT NULL;
+    `);
+  },
 ];
 
 // 这些迁移会大改数据（5：清空旧布局和库位；6：货架按“排-层-架”重建），库里已有内容时先整库备份一份到 data/ 下
@@ -223,11 +245,15 @@ export function migrate() {
   }
 }
 
+/** 收到时离巡检（或拍照）已经过了这么久，算离线补传：巡检标“离线”，照片水印加“离线” */
+export const OFFLINE_AFTER = 2 * 60000;
+
 // ---------- 配置 ----------
 export const DEFAULT_SETTINGS = {
   overdue_days: 7, // 看板：超过 N 天未巡检标橙（手机端同）
   photo_retain_days: 365, // 照片保留天数
-  change_pct: 30, // 看板“数量变化最大”：变化比例达到这么多（%）才列出
+  change_pct: 30, // 看板“数量变化最大”：变化比例达到这么多（%）才列出（看板已不用，保留兼容）
+  clock_skew_minutes: 10, // 上传时手机钟和服务器钟差超过这么多分钟，后台标“手机时间可疑”
   board_title: '仓库物料巡检看板',
 };
 

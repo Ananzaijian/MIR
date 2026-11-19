@@ -74,6 +74,11 @@ export function arrive(user, shelfId, kind, now = Date.now()) {
   emit({ type: 'at', id: user.id, at: s.at, now });
 }
 
+/** 某人的巡检记录变了（提交、重交、撤回、被驳回）：看板重取巡检员卡片和日历 */
+export function recordsChanged(userId, now = Date.now()) {
+  emit({ type: 'records', id: userId, now });
+}
+
 export function shelfOfLevel(levelId) {
   return db.prepare('SELECT shelf_id FROM shelf_levels WHERE id = ?').get(levelId)?.shelf_id || null;
 }

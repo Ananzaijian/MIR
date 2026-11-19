@@ -5,10 +5,15 @@ import { withQuery } from '@/api';
 export function useLive(token) {
   const people = ref([]); // [{ id, name, online, at }]
   const offset = ref(0); // 服务端时间 - 本机时间
+  const records = ref(0); // 有人的巡检记录变了（提交、重交、撤回、驳回）就加一，看板据此重取右侧
   let es = null;
 
   function apply(ev) {
     if (ev.now) offset.value = ev.now - Date.now();
+    if (ev.type === 'records') {
+      records.value++;
+      return;
+    }
     if (ev.type === 'snapshot') {
       people.value = ev.people;
       return;
@@ -35,5 +40,5 @@ export function useLive(token) {
   });
   onUnmounted(() => es?.close());
 
-  return { people, offset };
+  return { people, offset, records };
 }

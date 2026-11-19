@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { materialStatus, shelfStatus, worstStatus, bigChanges } from '../../shared/rules.js';
+import { materialStatus, shelfStatus, worstStatus, levelStatus, visitedStatus, bigChanges } from '../../shared/rules.js';
 import { parseLocation, computeShelves, normalizeLayout, levelCode, rowLabel, normalizeAreaName, areaSort, defaultSegments, shelfLabel, shelfShort } from '../../shared/layout.js';
 
 // ---------- 库位解析 ----------
@@ -137,4 +137,28 @@ test('布局：按段设架数（U 型两列架数不同），个别排再单独
   assert.deepEqual(l.overrides, [{ row: 6, shelves: 5, levels: 4 }]); // 第 2 排和所在段一样，去掉
   const n = (row) => computeShelves(l, 'A').filter((s) => s.row === row).length;
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(n), [5, 5, 5, 4, 4, 5]);
+});
+
+test('库位状态：有人来过就算，不要求每种物料都巡到；有待重交的仍然是红', () => {
+  const now = new Date(2026, 10, 19, 15).getTime();
+  const today = new Date(2026, 10, 19, 9).getTime();
+  const day = 86400000;
+  // 6 种物料只巡了 1 种：库位算今天已巡检
+  assert.equal(levelStatus([{ lastAt: today }, { lastAt: null }, { lastAt: null }, { lastAt: today - 20 * day }, { lastAt: null }, { lastAt: null }], now, 7), 'done');
+  // 最近一次来过在 N 天内：灰蓝；超过 N 天、或从没人来过：橙
+  assert.equal(levelStatus([{ lastAt: today - 3 * day }, { lastAt: null }], now, 7), 'idle');
+  assert.equal(levelStatus([{ lastAt: today - 9 * day }, { lastAt: null }], now, 7), 'overdue');
+  assert.equal(levelStatus([{ lastAt: null }, { lastAt: null }], now, 7), 'overdue');
+  // 有待重交的：红，哪怕今天有人来过
+  assert.equal(levelStatus([{ lastAt: today }, { lastAt: today - day, rejected: 1 }], now, 7), 'rejected');
+  // 没放物料
+  assert.equal(levelStatus([], now, 7), 'empty');
+});
+
+test('货架顶面：有一层有人来过就绿；有待重交的仍然红；全是空层是 empty', () => {
+  assert.equal(visitedStatus(['done', 'overdue', 'empty', 'empty']), 'done');
+  assert.equal(visitedStatus(['overdue', 'idle']), 'idle');
+  assert.equal(visitedStatus(['overdue', 'empty']), 'overdue');
+  assert.equal(visitedStatus(['done', 'rejected']), 'rejected');
+  assert.equal(visitedStatus(['empty', 'empty']), 'empty');
 });

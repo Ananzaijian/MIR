@@ -8,7 +8,7 @@ let active = false;
 
 function send() {
   if (!session.token || session.user?.role !== 'inspector') return;
-  api.post('/api/presence/beat').catch(() => {});
+  api.post('/api/presence/beat', {}, { timeout: 15000 }).catch(() => {});
 }
 
 function sync() {

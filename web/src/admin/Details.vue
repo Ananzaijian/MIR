@@ -145,7 +145,12 @@ const rejectPicked = () => reject(selectable.value.filter((r) => picked.value.ha
           <tbody>
             <tr v-for="r in data?.rows || []" :key="r.id" :class="{ void: r.status !== 'normal', on: picked.has(r.id) }">
               <td class="ck"><input v-if="canReject(r)" type="checkbox" :checked="picked.has(r.id)" :aria-label="`选择 ${r.name}`" @change="toggle(r)" /></td>
-              <td class="num" style="white-space: nowrap">{{ fmtTime(r.submittedAt) }}</td>
+              <td class="num" style="white-space: nowrap">
+                {{ fmtTime(r.submittedAt) }}
+                <br v-if="r.offline || r.clockBad" />
+                <span v-if="r.offline" class="tag" :title="`手机上离线巡检，${fmtTime(r.receivedAt)} 才传上来`">离线</span>
+                <span v-if="r.clockBad" class="tag amber" :title="`上传时手机钟和服务器钟差了 ${Math.round(Math.abs(r.clockSkew) / 60000)} 分钟（时间已按偏差校正）`">手机时间可疑</span>
+              </td>
               <td style="white-space: nowrap">{{ r.userName }}</td>
               <td>
                 {{ r.name }}<br /><span class="muted small">{{ r.code }} · {{ r.spec }}</span>

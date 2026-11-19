@@ -9,6 +9,7 @@ import { ITEM_STATUS_TEXT, REJECT_TEXT } from '../../../shared/rules.js';
 import { normalizeAreaName } from '../../../shared/layout.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 import { lanHosts } from '../net.js';
+import { recordsChanged } from '../presence.js';
 import { readSheet, previewImport, runImport, previewView } from '../importer.js';
 import { categoryTree, checkCategoryId, createCategory, renameCategory, mergeCategory, deleteCategory, userBigIds, setUserBigIds } from '../categories.js';
 
@@ -89,7 +90,7 @@ export default async function admin(app) {
     const bigs = Map.groupBy(db.prepare('SELECT user_id, category_id FROM user_categories').all(), (r) => r.user_id);
     return db
       .prepare(
-        `SELECT u.id, u.username, u.name, u.role, u.enabled, u.created_at AS createdAt,
+        `SELECT u.id, u.username, u.name, u.role, u.enabled, u.created_at AS createdAt, u.last_ua AS lastUa, u.last_ua_at AS lastUaAt,
           (SELECT MAX(submitted_at) FROM inspections i WHERE i.user_id = u.id AND i.status = 'submitted') AS lastAt
          FROM users u ORDER BY u.role, u.username`,
       )
@@ -333,9 +334,18 @@ export default async function admin(app) {
 
   // ================= 驳回 =================
   // 驳回单条或批量驳回，必须填原因
-  app.post('/items/reject', async (req) => rejectItems(req.user, req.body?.ids, req.body?.reason));
+  // 驳回、撤销驳回会改变看板上巡检员卡片和日历：通知看板重取（不细分是谁的）
+  app.post('/items/reject', async (req) => {
+    const out = rejectItems(req.user, req.body?.ids, req.body?.reason);
+    recordsChanged(null);
+    return out;
+  });
   // 撤销驳回（只限还没重交的）
-  app.post('/items/:id/unreject', async (req) => unrejectItem(req.user, Number(req.params.id)));
+  app.post('/items/:id/unreject', async (req) => {
+    const out = unrejectItem(req.user, Number(req.params.id));
+    recordsChanged(null);
+    return out;
+  });
 
   // 驳回记录：待重交 / 已重交 / 已由他人覆盖
   app.get('/rejections', async (req, reply) => {
@@ -450,7 +460,8 @@ export default async function admin(app) {
     const base = `FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
       JOIN materials m ON m.id = it.material_id LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id WHERE ${where.join(' AND ')}`;
     // 上次数量现算：取这条之前最近的一条有效记录，前一条事后被驳回也不会算进来（it.prev_qty 只是提交当时的快照）
-    const cols = `it.id, it.inspection_id AS inspectionId, ins.submitted_at AS submittedAt, u.name AS userName, m.code, m.name, m.spec, m.unit,
+    const cols = `it.id, it.inspection_id AS inspectionId, ins.submitted_at AS submittedAt, ins.received_at AS receivedAt, ins.offline, ins.clock_skew AS clockSkew,
+      u.name AS userName, m.code, m.name, m.spec, m.unit,
       sl.code AS location, it.qty, it.status, it.reject_reason AS rejectReason, it.rejected_at AS rejectedAt,
       (SELECT p.qty FROM inspection_items p JOIN inspections pi ON pi.id = p.inspection_id
        WHERE p.material_id = it.material_id AND pi.status = 'submitted' AND p.status = 'normal'
@@ -458,6 +469,9 @@ export default async function admin(app) {
        ORDER BY pi.submitted_at DESC, p.id DESC LIMIT 1) AS prevQty,
       (SELECT o.id FROM inspection_items o WHERE o.resubmit_item_id = it.id) AS resubmitOf`;
     const order = 'ORDER BY ins.submitted_at DESC, it.id DESC';
+    // 上传时手机钟和服务器钟差太多：时间是按偏差校正过的，但手机钟本身不准，标出来让管理员留意
+    const skewLimit = getSettings().clock_skew_minutes * 60000;
+    const flags = (r) => ({ offline: !!r.offline, clockBad: Math.abs(r.clockSkew || 0) > skewLimit });
     if (q.export === '1') {
       const rows = db.prepare(`SELECT ${cols} ${base} ${order} LIMIT 100000`).all(...args);
       return sendXlsx(
@@ -478,14 +492,19 @@ export default async function admin(app) {
           { header: '状态', key: 'statusText', width: 22 },
           { header: '驳回原因', key: 'rejectReason', width: 30 },
           { header: '备注', key: 'note', width: 14 },
+          { header: '上传时间', key: 'received', width: 18 },
         ],
-        rows.map((r) => ({
-          ...r,
-          time: fmtTime(r.submittedAt),
-          delta: r.prevQty != null ? r.qty - r.prevQty : null,
-          statusText: ITEM_STATUS_TEXT[r.status],
-          note: r.resubmitOf ? '驳回后重交' : '',
-        })),
+        rows.map((r) => {
+          const f = flags(r);
+          return {
+            ...r,
+            time: fmtTime(r.submittedAt),
+            received: f.offline ? fmtTime(r.receivedAt) : '',
+            delta: r.prevQty != null ? r.qty - r.prevQty : null,
+            statusText: ITEM_STATUS_TEXT[r.status],
+            note: [r.resubmitOf ? '驳回后重交' : '', f.offline ? '离线补传' : '', f.clockBad ? '手机时间可疑' : ''].filter(Boolean).join('；'),
+          };
+        }),
       );
     }
     const size = Math.min(200, Number(q.size) || 30);
@@ -494,7 +513,7 @@ export default async function admin(app) {
     const rows = db
       .prepare(`SELECT ${cols} ${base} ${order} LIMIT ? OFFSET ?`)
       .all(...args, size, (page - 1) * size)
-      .map((r) => ({ ...r, photos: itemPhotos(r.id) }));
+      .map((r) => ({ ...r, ...flags(r), photos: itemPhotos(r.id) }));
     return { total, rows };
   });
 
@@ -570,6 +589,7 @@ export default async function admin(app) {
       overdue_days: [1, 90, true],
       photo_retain_days: [30, 3650, true],
       change_pct: [1, 1000, true],
+      clock_skew_minutes: [1, 1440, true],
     };
     const before = getSettings();
     for (const [k, [min, max, isInt]] of Object.entries(rules)) {

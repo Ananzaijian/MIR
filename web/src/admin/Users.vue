@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { api, session, fmtAgo } from '@/api';
 import { toast, toastErr, confirm } from '@/ui';
 
@@ -8,6 +8,19 @@ const form = ref(null);
 const saving = ref(false);
 const bigs = ref([]); // 大类，巡检员负责哪些
 const bigName = (id) => bigs.value.find((b) => b.id === id)?.name || '';
+// 有物料、但没有任何在用巡检员负责的大类：超期了也算不到人头上，提醒管理员分配
+const unassigned = computed(() => {
+  const taken = new Set((users.value || []).filter((u) => u.role === 'inspector' && u.enabled).flatMap((u) => u.bigIds));
+  return bigs.value.filter((b) => b.count > 0 && !taken.has(b.id)).sort((a, b) => b.count - a.count);
+});
+const showAll = ref(false);
+// 浏览器信息只取关键的：系统、浏览器（微信、钉钉等内置浏览器要特别标出来：离线能力不一定靠得住）
+function uaText(ua) {
+  if (!ua) return '';
+  const os = /Android ([\d.]+)/.exec(ua)?.[0].replace('Android', '安卓') || (/iPhone|iPad/.test(ua) ? '苹果' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : '');
+  const app = /MicroMessenger/.test(ua) ? '微信内置浏览器' : /DingTalk/.test(ua) ? '钉钉内置浏览器' : /HuaweiBrowser/.test(ua) ? '华为浏览器' : /MiuiBrowser|XiaoMi/.test(ua) ? '小米浏览器' : /HeyTapBrowser|OppoBrowser/.test(ua) ? 'OPPO 浏览器' : /VivoBrowser/.test(ua) ? 'vivo 浏览器' : /UCBrowser/.test(ua) ? 'UC 浏览器' : /QQBrowser/.test(ua) ? 'QQ 浏览器' : /Edg\//.test(ua) ? 'Edge' : /Chrome\/(\d+)/.test(ua) ? `Chrome ${/Chrome\/(\d+)/.exec(ua)[1]}` : /Safari/.test(ua) ? 'Safari' : '其他浏览器';
+  return [os, app].filter(Boolean).join(' · ');
+}
 
 async function load() {
   try {
@@ -73,10 +86,17 @@ async function remove(u) {
       <div class="actions"><button class="btn primary" @click="edit(null)">＋ 新增账号</button></div>
     </div>
 
+    <div v-if="users && unassigned.length" class="notice">
+      <b>{{ unassigned.length }} 个大类没人负责</b>
+      <span class="ink2">：{{ (showAll ? unassigned : unassigned.slice(0, 6)).map((b) => `${b.name}（${b.count} 种）`).join('、') }}</span>
+      <button v-if="unassigned.length > 6" class="linkish" @click="showAll = !showAll">{{ showAll ? '收起' : `展开全部 ${unassigned.length} 个` }}</button>
+      <p class="muted small">这些大类多久没人去都算不到人头上。编辑巡检员，在“负责的大类”里勾上；全部分配完这条提示就消失。</p>
+    </div>
+
     <div class="card table-wrap">
       <table class="table">
         <thead>
-          <tr><th>姓名</th><th>账号</th><th>角色</th><th>负责的大类</th><th>状态</th><th>最近巡检</th><th class="r">操作</th></tr>
+          <tr><th>姓名</th><th>账号</th><th>角色</th><th>负责的大类</th><th>状态</th><th>最近巡检</th><th>手机 / 浏览器</th><th class="r">操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="u in users || []" :key="u.id">
@@ -86,6 +106,7 @@ async function remove(u) {
             <td class="small ink2">{{ u.role === 'admin' ? '—' : u.bigIds.map(bigName).filter(Boolean).join('、') || '未设置（不限）' }}</td>
             <td><span class="tag" :class="u.enabled ? 'green' : ''">{{ u.enabled ? '启用' : '已停用' }}</span></td>
             <td class="num muted">{{ u.lastAt ? fmtAgo(u.lastAt) : '—' }}</td>
+            <td class="small ink2" :title="u.lastUa || ''">{{ uaText(u.lastUa) || '—' }}</td>
             <td class="r" style="white-space: nowrap">
               <button class="btn sm ghost" @click="edit(u)">编辑 / 重置密码</button>
               <button class="btn sm ghost" :disabled="u.id === session.user?.id" @click="toggle(u)">{{ u.enabled ? '停用' : '启用' }}</button>
@@ -141,6 +162,24 @@ async function remove(u) {
 </template>
 
 <style scoped>
+.notice {
+  background: #fff7e0;
+  border: 1px solid #f3dfa2;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.notice .linkish {
+  margin-left: 6px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #2f6fd6;
+  font-size: inherit;
+  cursor: pointer;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;

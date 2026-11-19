@@ -1,7 +1,7 @@
 // 库位：按布局配置生成 / 更新货架和货架层；导入时自动补建；手机端逐级浏览。
 import { db, bad, HttpError } from './db.js';
 import { computeShelves, normalizeLayout, parseLocation, normalizeAreaName, areaSort, levelCode, rowShape, rowLabel, defaultSegments, shelfLabel, normalizeSpotName, locationText } from '../../shared/layout.js';
-import { worstStatus } from '../../shared/rules.js';
+import { worstStatus, visitedStatus } from '../../shared/rules.js';
 
 export function floorView(f) {
   return { id: f.id, name: f.name, sort: f.sort, layout: normalizeLayout(JSON.parse(f.layout)) };
@@ -224,7 +224,7 @@ export function resolveLocation(text) {
 }
 
 /** 某个区域所有货架层，带物料数：[{ id, shelfId, shelfCode, row, shelf, level, code, count }] */
-function areaLevels(floorId, row) {
+export function areaLevels(floorId, row) {
   return db
     .prepare(
       `SELECT sl.id, s.id AS shelfId, s.code AS shelfCode, s.name AS shelfName, CAST(s.row AS INTEGER) AS row, s.idx AS shelf, sl.level, sl.code,
@@ -268,7 +268,7 @@ export function rowDetail(floorId, row, statusOf) {
   const kind = floorView(f).layout.kind;
   const shelves = [...Map.groupBy(areaLevels(floorId, row), (l) => l.shelfId)].map(([id, lv]) => {
     const levels = lv.map(({ id, level, code, count }) => ({ id, level, code, count, status: levelStatus?.get(id) || 'empty' }));
-    return { id, shelf: lv[0].shelf, code: kind === 'spot' ? locationText(lv[0].code, lv[0].shelfName) : shelfLabel(lv[0].shelfCode), name: lv[0].shelfName || '', count: levels.reduce((a, b) => a + b.count, 0), status: worstStatus(levels.map((l) => l.status)), levels };
+    return { id, shelf: lv[0].shelf, code: kind === 'spot' ? locationText(lv[0].code, lv[0].shelfName) : shelfLabel(lv[0].shelfCode), name: lv[0].shelfName || '', count: levels.reduce((a, b) => a + b.count, 0), status: visitedStatus(levels.map((l) => l.status)), levels };
   });
   return { floorId, area: f.name, kind, row, label: rowLabel(kind, f.name, row), shelves };
 }

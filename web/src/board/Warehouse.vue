@@ -27,8 +27,6 @@ const SLAB = 9; // 楼板厚度
 const GAP = 22;
 const IN = 0.1; // 货架四周留缝（格）
 const EDGE = RING + 0.1; // 楼板比货架外框多出的一圈：外圈是小人走的通道
-const LABEL_W = 118;
-const LABEL_H = 78;
 const PAD = 14;
 const DURATION = 800;
 
@@ -96,12 +94,61 @@ function place(rects, t, pattern) {
       cornerY: { L: (X0 + Y1) * B, R: (X1 + Y0) * B },
     });
   });
-  out.forEach((f, i) => {
-    const next = out[i + 1];
-    f.labelSide = next ? (next.side === 'R' ? 'L' : 'R') : f.side === 'R' ? 'L' : 'R';
-    if (out.length === 1) f.labelSide = 'L';
-  });
+  for (const f of out) f.hull = floorHull(f);
   return out;
+}
+
+/** 一层楼在总览里占的轮廓（楼板加货架高度） */
+function floorHull(f) {
+  const ps = [];
+  for (const [x, y] of [[f.X0, f.Y0], [f.X1, f.Y0], [f.X1, f.Y1], [f.X0, f.Y1]]) {
+    const p = P(x, y);
+    ps.push(p, [p[0], p[1] + SLAB]);
+  }
+  // 货架只在楼板外圈通道以内，高度从那里往上算
+  const e = EDGE - IN;
+  for (const [x, y] of [[f.X0 + e, f.Y0 + e], [f.X1 - e, f.Y0 + e], [f.X1 - e, f.Y1 - e], [f.X0 + e, f.Y1 - e]]) {
+    const p = P(x, y);
+    ps.push([p[0], p[1] - f.z]);
+  }
+  return hull(ps);
+}
+
+// 区域名的宽度（屏幕像素，26px 粗体）：汉字按整字宽，字母数字按 17
+const nameW = (name) => [...String(name)].reduce((a, ch) => a + (/[\u4e00-\u9fff]/.test(ch) ? 26 : 17), 0);
+const STATS_W = 136; // “491 个货架  ● 400  ● 0”一行的宽度
+const rectsHit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/**
+ * 区域名放在楼板最靠后的那个角（顶角）左边；货架数和状态数写在名字左边同一行，
+ * 压到别的楼层或别的名字时就不写（鼠标悬停区域仍能看到）。u 是 1 屏幕像素对应的世界长度。
+ */
+function placeLabels(placed, u) {
+  for (const f of placed) {
+    const [tx, ty] = P(f.X0, f.Y0);
+    const x = tx - 10 * u, y = ty - 4 * u;
+    const nw = nameW(f.f.name);
+    f.label = { x, y, anchor: 'end', nw, name: { x: x - nw * u, y: y - 19 * u, w: nw * u, h: 20 * u }, stats: null };
+  }
+  // 货架数那一行：先都试写在名字左边同一行；有一个放不下，就都改成写在名字上面（区域挨得紧时名字排成一列，左边会压到下一个名字）
+  const statsAt = (l, mode) =>
+    mode === 'inline'
+      ? { sx: -(l.nw + 10), sy: -5, r: { x: l.x - (l.nw + 10 + STATS_W) * u, y: l.y - 14 * u, w: STATS_W * u, h: 12 * u } }
+      : { sx: 0, sy: -24, r: { x: l.x - STATS_W * u, y: l.y - 33 * u, w: STATS_W * u, h: 12 * u } };
+  const tryMode = (mode) => {
+    const taken = placed.map((f) => f.label.name);
+    let all = true;
+    for (const f of placed) {
+      const st = statsAt(f.label, mode);
+      const ok = placed.every((o) => !polyHitsRect(o.hull, st.r)) && taken.every((q) => !rectsHit(q, st.r));
+      f.label.stats = ok ? st : null;
+      if (ok) taken.push(st.r);
+      else all = false;
+    }
+    return all;
+  };
+  if (!tryMode('inline')) tryMode('above');
+  for (const f of placed) f.label.rects = [f.label.name, f.label.stats?.r].filter(Boolean);
 }
 
 function measure(placed, cw, ch, padB = 0) {
@@ -115,15 +162,17 @@ function measure(placed, cw, ch, padB = 0) {
       minY = Math.min(minY, f.top);
       maxY = Math.max(maxY, f.bottom);
       if (pass > 0) {
-        const cy = f.cornerY[f.labelSide];
-        if (f.labelSide === 'L') minX = Math.min(minX, f.left - LABEL_W * u);
-        else maxX = Math.max(maxX, f.right + LABEL_W * u);
-        minY = Math.min(minY, cy - (LABEL_H / 2) * u);
-        maxY = Math.max(maxY, cy + (LABEL_H / 2) * u);
+        for (const r of f.label.rects) {
+          minX = Math.min(minX, r.x);
+          maxX = Math.max(maxX, r.x + r.w);
+          minY = Math.min(minY, r.y);
+          maxY = Math.max(maxY, r.y + r.h);
+        }
       }
     }
     box = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
     u = Math.max(box.w / Math.max(1, cw - PAD * 2), box.h / Math.max(1, ch - PAD * 2 - padB));
+    placeLabels(placed, u);
   }
   return { u, vb: { x: box.x - PAD * u, y: box.y - PAD * u, w: box.w + PAD * 2 * u, h: box.h + (PAD * 2 + padB) * u } };
 }
@@ -136,16 +185,8 @@ function restOverlaps(placed, m, cw, ch) {
   const r = restSize.value;
   const R = { x: vb.x + (REST_MARGIN - offX) / k, y: vb.y + (ch - r.h - REST_MARGIN - offY) / k, w: r.w / k, h: r.h / k };
   for (const f of placed) {
-    const ps = [];
-    for (const [x, y] of [[f.X0, f.Y0], [f.X1, f.Y0], [f.X1, f.Y1], [f.X0, f.Y1]]) {
-      const p = P(x, y);
-      ps.push(p, [p[0], p[1] + SLAB], [p[0], p[1] - f.z]);
-    }
-    if (polyHitsRect(hull(ps), R)) return true;
-    const cy = f.cornerY[f.labelSide];
-    const lw = LABEL_W * m.u, lh = LABEL_H * m.u;
-    const lx = f.labelSide === 'L' ? f.left - lw : f.right;
-    if (polyHitsRect([[lx, cy - lh / 2], [lx + lw, cy - lh / 2], [lx + lw, cy + lh / 2], [lx, cy + lh / 2]], R)) return true;
+    if (polyHitsRect(f.hull, R)) return true;
+    if (f.label.rects.some((r) => rectsHit(r, R))) return true;
   }
   return false;
 }
@@ -260,18 +301,17 @@ const scene = computed(() => {
     });
     const counts = { rejected: 0, overdue: 0, done: 0, idle: 0 };
     for (const s of f.shelves) if (counts[s.status] != null) counts[s.status]++;
-    const left = pl.labelSide === 'L';
-    const corner = left ? P(pl.x0, pl.y1) : P(pl.x1, pl.y0);
+    const tx = (pl.ox - pl.oy) * A, ty = (pl.ox + pl.oy) * B;
     return {
       f,
-      t: `translate(${((pl.ox - pl.oy) * A).toFixed(1)},${((pl.ox + pl.oy) * B).toFixed(1)})`,
+      t: `translate(${tx.toFixed(1)},${ty.toFixed(1)})`,
       slabTop: pts(corners),
       slabL: pts([corners[3], corners[2], [corners[2][0], corners[2][1] + SLAB], [corners[3][0], corners[3][1] + SLAB]]),
       slabR: pts([corners[2], corners[1], [corners[1][0], corners[1][1] + SLAB], [corners[2][0], corners[2][1] + SLAB]]),
       solids: [...shelves, ...obstacles.filter((o) => o.faces)].sort((a, c) => a.order - c.order),
       flats: obstacles.filter((o) => !o.faces),
       counts,
-      label: { x: corner[0] + (left ? -14 : 14) * u, y: corner[1], anchor: left ? 'end' : 'start', u },
+      label: { x: pl.label.x - tx, y: pl.label.y - ty, anchor: pl.label.anchor, stats: pl.label.stats, u },
     };
   });
 });
@@ -517,10 +557,11 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
               </g>
             </template>
           </g>
+          <title>{{ fl.f.name }} 区 · {{ fl.f.shelves.length }} 个货架 · 超过 7 天未巡检 {{ fl.counts.overdue }} · 今日已巡检 {{ fl.counts.done }}{{ fl.counts.rejected ? ` · 有驳回 ${fl.counts.rejected}` : '' }}</title>
           <g class="label" :transform="`translate(${fl.label.x.toFixed(1)},${fl.label.y.toFixed(1)}) scale(${(fl.label.u / pz.k.value).toFixed(4)})`" :text-anchor="fl.label.anchor">
-            <text class="fname" x="0" y="-8">{{ fl.f.name }}</text>
-            <text class="fsub" x="0" y="11">{{ fl.f.shelves.length }} 个货架</text>
-            <text class="fsub" x="0" y="28">
+            <text class="fname" x="0" y="0">{{ fl.f.name }}</text>
+            <text v-if="fl.label.stats" class="fsub" :x="fl.label.stats.sx" :y="fl.label.stats.sy">
+              {{ fl.f.shelves.length }} 个货架&#160;&#160;
               <tspan v-if="fl.counts.rejected" fill="#d4574c">● {{ fl.counts.rejected }}&#160;&#160;</tspan>
               <tspan v-if="fl.counts.overdue" fill="#dc9c36">● {{ fl.counts.overdue }}&#160;&#160;</tspan>
               <tspan fill="#5eab7c">● {{ fl.counts.done }}</tspan>

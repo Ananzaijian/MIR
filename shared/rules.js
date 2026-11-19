@@ -38,6 +38,32 @@ export function worstStatus(list) {
   return worst;
 }
 
+/**
+ * 库位（货架层、堆放位）的状态：看“有没有人来过”，不要求每种物料都巡到。
+ * - 有驳回待重交的记录 → 红（还得有人回去重新清点）
+ * - 否则取这里所有物料最近一次有效巡检的时间：今天有人来过 → 绿；N 天内来过 → 灰蓝；超过 N 天或从没人来过 → 橙
+ * - 没放物料 → empty
+ * materials: [{ lastAt, rejected }]
+ */
+export function levelStatus(materials, now, overdueDays = 7) {
+  if (!materials.length) return STATUS.EMPTY;
+  if (materials.some((m) => m.rejected > 0)) return STATUS.REJECTED;
+  const lastAt = Math.max(0, ...materials.map((m) => m.lastAt || 0));
+  return materialStatus({ lastAt: lastAt || null, rejected: 0 }, now, overdueDays);
+}
+
+/**
+ * 货架（看板上的顶面、俯视图的格子）的状态：有一层有人来过就算来过。
+ * list 是各层用 levelStatus 算好的状态：有待重交的 → 红；否则取最好的那层（绿 ＞ 灰蓝 ＞ 橙）；全是空层 → empty。
+ * 各层自己的颜色还在侧面的分层色带上，哪层没去看得出来。
+ */
+export function visitedStatus(list) {
+  const real = list.filter((s) => s !== STATUS.EMPTY);
+  if (!real.length) return STATUS.EMPTY;
+  if (real.includes(STATUS.REJECTED)) return STATUS.REJECTED;
+  return real.reduce((best, s) => (SEVERITY[s] < SEVERITY[best] ? s : best));
+}
+
 /** 货架状态：各层所有物料中最严重的状态 */
 export function shelfStatus(materials, now, overdueDays = 7) {
   return worstStatus(materials.map((m) => materialStatus(m, now, overdueDays)));

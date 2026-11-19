@@ -1,9 +1,10 @@
 import { createApp } from 'vue';
 import { setPresenceActive } from './m/presence.js';
+import { startQueue } from './m/offline/queue.js';
 import { createRouter, createWebHistory } from 'vue-router';
 import './styles/base.css';
 import App from './App.vue';
-import { session, setUnauthorizedHandler } from './api';
+import { session, setUnauthorizedHandler, net } from './api';
 
 const routes = [
   { path: '/', redirect: () => (session.user ? (session.user.role === 'admin' ? '/admin' : '/m') : '/login') },
@@ -49,7 +50,9 @@ router.beforeEach((to) => {
   return true;
 });
 router.afterEach((to) => {
-  setPresenceActive(to.path === '/m' || to.path.startsWith('/m/'));
+  const mobile = to.path === '/m' || to.path.startsWith('/m/');
+  setPresenceActive(mobile);
+  if (mobile && session.token) startQueue(); // 离线巡检：补传、防误关、离线资料、预先下载页面
   document.title = to.meta.title ? `${to.meta.title} · 物料巡检` : '物料巡检';
 });
 setUnauthorizedHandler(() => {
@@ -70,7 +73,13 @@ function reloadTo(url) {
   return true;
 }
 router.onError((err, to) => {
-  if (isChunkError(err)) reloadTo(to?.fullPath || location.href);
+  if (!isChunkError(err)) return;
+  // 没网时整页重新加载就彻底打不开了：留在当前页
+  if (!net.online || !navigator.onLine) {
+    alert('现在没网，这个页面要联网才能打开。');
+    return;
+  }
+  reloadTo(to?.fullPath || location.href);
 });
 router.isReady().then(() => {
   try {

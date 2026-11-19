@@ -1,11 +1,12 @@
 // 登录，以及巡检员使用的接口。
 import crypto from 'node:crypto';
 import { db, verifyPassword, bad, HttpError, audit } from '../db.js';
-import { processPhoto, deletePhoto } from '../photos.js';
-import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
+import { processPhoto, deletePhoto, photoView } from '../photos.js';
+import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, clientClock, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
+import { offlineBundle } from '../offline.js';
 import { locationTree, rowDetail, suggestLocations } from '../warehouse.js';
 import { categoryTree, userBigIds, setUserBigIds } from '../categories.js';
-import { beat, leave, arrive, shelfOfLevel, shelfOfMaterial } from '../presence.js';
+import { beat, leave, arrive, shelfOfLevel, shelfOfMaterial, recordsChanged } from '../presence.js';
 
 export function userFromRequest(req) {
   const h = req.headers.authorization || '';
@@ -30,6 +31,12 @@ export async function needAdmin(req) {
 
 const attempts = new Map(); // 简单的登录限速：同一账号 5 分钟内最多错 8 次
 
+/** 记下巡检员最近用的浏览器（人员页显示，用来判断手机环境）；没变就不写 */
+function touchUa(userId, req) {
+  const ua = String(req.headers['user-agent'] || '').slice(0, 300);
+  if (ua) db.prepare(`UPDATE users SET last_ua = ?, last_ua_at = ? WHERE id = ? AND IFNULL(last_ua, '') != ?`).run(ua, Date.now(), userId, ua);
+}
+
 export default async function api(app) {
   app.post('/login', async (req) => {
     const { username, password } = req.body || {};
@@ -45,6 +52,7 @@ export default async function api(app) {
     attempts.delete(key);
     const token = crypto.randomBytes(24).toString('hex');
     db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, u.id, Date.now());
+    touchUa(u.id, req);
     return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role } };
   });
 
@@ -65,6 +73,7 @@ export default async function api(app) {
     // 在线状态：手机巡检页在前台时每 30 秒一次心跳，超过 2 分钟没有就算下线（锁屏一会儿不算）
     r.post('/presence/beat', async (req) => {
       beat(req.user);
+      touchUa(req.user.id, req);
       return { ok: true };
     });
     // 巡检员点进了某个货架层：看板上的小人往那个货架走
@@ -81,6 +90,8 @@ export default async function api(app) {
 
     // 按库位找：区域 → 排（带状态），再取某一排的 货架 × 层（红色只算本人的待重交）
     r.get('/tree', async (req) => locationTree(locationStatus(req.user.id).byLevel));
+    // 离线资料包：手机有网时在后台下载，没网时找物料、按库位找、看状态都用它
+    r.get('/offline/bundle', async (req) => offlineBundle(req.user.id));
     r.get('/locations', async (req) => suggestLocations(req.query.q));
     r.get('/tree/row', async (req) => rowDetail(Number(req.query.floorId), Number(req.query.row), (ids) => locationStatus(req.user.id, Date.now(), ids).byLevel));
 
@@ -118,15 +129,23 @@ export default async function api(app) {
       });
     });
 
-    // 上传一张照片：当场压缩、加水印
+    // 上传一张照片：压缩、加水印。手机离线拍的照片有网后补传：takenAt 是拍照时间、clientNow 是手机现在的时钟，
+    // clientId 防止断网重试时重复入库
     r.post('/photos', async (req) => {
+      const clientId = req.query.clientId ? String(req.query.clientId).slice(0, 64) : null;
+      if (clientId) {
+        const dup = db.prepare('SELECT id FROM photos WHERE user_id = ? AND client_id = ?').get(req.user.id, clientId);
+        if (dup) return photoView(dup.id);
+      }
       const m = db.prepare('SELECT id, name FROM materials WHERE id = ? AND deleted = 0').get(Number(req.query.materialId));
-      if (!m) throw bad('物料不存在');
+      if (!m) throw bad('物料不存在或已在系统里删除');
       const file = await req.file();
       if (!file) throw bad('没有收到照片');
       const buf = await file.toBuffer();
-      arrive(req.user, shelfOfMaterial(m.id), 'photo'); // 小人开始摆弄货架
-      return processPhoto(buf, { user: req.user, material: m });
+      const now = Date.now();
+      const takenAt = clientClock(req.query.clientNow, now).fix(req.query.takenAt);
+      if (now - takenAt < 120000) arrive(req.user, shelfOfMaterial(m.id), 'photo'); // 当场拍的：小人开始摆弄货架
+      return processPhoto(buf, { user: req.user, material: m, now, takenAt, clientId });
     });
 
     // 重拍：删除还没提交的草稿照片
@@ -142,7 +161,11 @@ export default async function api(app) {
       return { ok: true };
     });
 
-    r.post('/inspections', async (req) => submitInspection(req.user, req.body));
+    r.post('/inspections', async (req) => {
+      const out = submitInspection(req.user, req.body);
+      recordsChanged(req.user.id);
+      return out;
+    });
     r.get('/inspections/mine', async (req) => myInspections(req.user.id, { page: req.query.page, size: req.query.size }));
     r.get('/inspections/:id', async (req) => {
       const d = inspectionDetail(Number(req.params.id));
@@ -151,10 +174,15 @@ export default async function api(app) {
     });
     r.post('/inspections/:id/withdraw', async (req) => {
       withdrawInspection(req.user, Number(req.params.id));
+      recordsChanged(req.user.id);
       return inspectionDetail(Number(req.params.id));
     });
     // 被驳回的记录：列表和单条重交（不限当天）
     r.get('/rejections/mine', async (req) => myRejections(req.user.id));
-    r.post('/items/:id/resubmit', async (req) => resubmitItem(req.user, Number(req.params.id), req.body));
+    r.post('/items/:id/resubmit', async (req) => {
+      const out = resubmitItem(req.user, Number(req.params.id), req.body);
+      recordsChanged(req.user.id);
+      return out;
+    });
   });
 }
