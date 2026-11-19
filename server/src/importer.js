@@ -131,23 +131,52 @@ export function previewImport(sheet, choices) {
   const errors = [...sheet.errors];
   const { rows: picked, dupes, skipped } = resolveRows(sheet, choices);
   // 带中文名的堆放位写法，字母是货架区的（已有的货架区，或者表里这个字母用的是货架库位）：不认，进备注
-  const floors = new Map(listFloors().map((f) => [f.name, f.layout.kind]));
+  // 不带括号的（如 `C99国内收料区`）只认已经有的堆放位：分不清数字归谁，不能拿它扩区域
+  const floors = new Map(listFloors().map((f) => [f.name, f.layout]));
   const rackInFile = new Set(picked.filter((r) => r.loc?.kind === 'rack').map((r) => r.loc.area));
-  const isRack = (a) => floors.get(a) === 'rack' || (!floors.has(a) && rackInFile.has(a));
-  const rows = picked.map((r) => {
-    const loc = r.loc?.name && isRack(r.loc.area) ? null : r.loc;
-    return { ...r, loc, notes: r.locText && !loc ? [['原货位', r.locText]] : [] };
-  });
+  const isRack = (a) => floors.get(a)?.kind === 'rack' || (!floors.has(a) && rackInFile.has(a));
+  // “已经有”也算上同一张表里其他认得出的库位会建出来的（区域扩到的范围）
+  const span = new Map();
+  for (const r of picked) {
+    if (r.loc?.kind !== 'spot' || r.loc.bare) continue;
+    const [lo, hi] = span.get(r.loc.area) || [Infinity, -Infinity];
+    span.set(r.loc.area, [Math.min(lo, r.loc.row), Math.max(hi, r.loc.row)]);
+  }
+  const inRange = (loc) => {
+    const l = floors.get(loc.area);
+    if (l && l.kind !== 'spot') return false;
+    const [lo, hi] = span.get(loc.area) || [Infinity, -Infinity];
+    const from = Math.min(l ? l.rowFrom : Infinity, lo);
+    const to = Math.max(l ? l.rowTo : -Infinity, hi);
+    return loc.row >= from && loc.row <= to;
+  };
+  const bareRejected = new Map();
+  // 管理员删掉的物料：导入不恢复，整个不动
+  const existing = new Map(db.prepare('SELECT code, id, deleted FROM materials').all().map((m) => [m.code.toLowerCase(), m]));
+  const deletedSkipped = [];
+  const rows = [];
+  for (const r of picked) {
+    const ex = existing.get(r.code.toLowerCase());
+    if (ex?.deleted) {
+      deletedSkipped.push({ code: r.code, name: r.name });
+      continue;
+    }
+    let loc = r.loc;
+    if (loc?.name && isRack(loc.area)) loc = null;
+    else if (loc?.bare && !inRange(loc)) {
+      bareRejected.set(r.locText, (bareRejected.get(r.locText) || 0) + 1);
+      loc = null;
+    }
+    rows.push({ ...r, loc, notes: r.locText && !loc ? [['原货位', r.locText]] : [] });
+  }
   const locs = rows.filter((r) => r.loc).map((r) => r.loc);
   const plan = planLocations(locs);
   for (const c of plan.conflicts) errors.push({ row: 0, code: '', message: c });
 
-  const existing = new Map(db.prepare('SELECT code, id, deleted FROM materials').all().map((m) => [m.code.toLowerCase(), m]));
   let created = 0;
   let updated = 0;
   for (const r of rows) {
-    const ex = existing.get(r.code.toLowerCase());
-    if (ex && !ex.deleted) updated++;
+    if (existing.has(r.code.toLowerCase())) updated++;
     else created++;
   }
   const newCats = new Map();
@@ -186,6 +215,8 @@ export function previewImport(sheet, choices) {
     unplaced: rows.filter((r) => !r.locText).length,
     skipped,
     dupes,
+    deletedSkipped,
+    bareRejected: [...bareRejected].map(([text, count]) => ({ text, count })).sort((a, b) => b.count - a.count),
     spotNames,
     nameConflicts,
     newCategories: [...newCats].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh')),
@@ -202,7 +233,7 @@ export function previewImport(sheet, choices) {
  * 执行导入（一个事务）：先补建区域和货架、给堆放位起名，再建类别，再写物料。
  * - 表里有库位的：放到这个库位；货位是文字或空着的：已有物料保持原库位不动，原文写进备注
  * - 类别空着的：已有物料保持原类别
- * - 表里没有的旧物料不删；重复编码选了“都不导入”的整个不动
+ * - 表里没有的旧物料不删；重复编码选了“都不导入”的、管理员删掉的物料，整个不动
  */
 export function runImport(preview) {
   let created = 0;
@@ -219,19 +250,18 @@ export function runImport(preview) {
       return catId.get(t);
     };
     const find = db.prepare('SELECT id, deleted, remark, shelf_level_id, category_id FROM materials WHERE code = ? COLLATE NOCASE');
-    const upd = db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ?, category_id = ?, deleted = 0 WHERE id = ?');
+    const upd = db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ?, category_id = ? WHERE id = ?');
     const ins = db.prepare('INSERT INTO materials (code, name, spec, unit, remark, shelf_level_id, category_id, created_at) VALUES (?,?,?,?,?,?,?,?)');
     const now = Date.now();
     for (const r of preview.rows) {
       const ex = find.get(r.code);
-      const live = ex && !ex.deleted;
-      const lv = r.loc ? levelId.get(r.loc.code) : live ? ex.shelf_level_id : null;
-      const c = r.category ? cat(r.category) : live ? ex.category_id : null; // #N/A、空着：不改已有类别
-      const remark = withNotes(r.remark !== undefined ? r.remark : live ? ex.remark : '', r.notes);
+      if (ex?.deleted) continue; // 预览之后才被删掉的，也不恢复
+      const lv = r.loc ? levelId.get(r.loc.code) : ex ? ex.shelf_level_id : null;
+      const c = r.category ? cat(r.category) : ex ? ex.category_id : null; // #N/A、空着：不改已有类别
+      const remark = withNotes(r.remark !== undefined ? r.remark : ex ? ex.remark : '', r.notes);
       if (ex) {
         upd.run(r.code, r.name, r.spec, r.unit, remark, lv ?? null, c ?? null, ex.id);
-        if (live) updated++;
-        else created++;
+        updated++;
       } else {
         ins.run(r.code, r.name, r.spec, r.unit, remark, lv ?? null, c ?? null, now);
         created++;

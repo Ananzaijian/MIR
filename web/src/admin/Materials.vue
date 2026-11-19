@@ -173,26 +173,58 @@ async function remove(m) {
 // 导入两步：先上传预览（校验、列出将新建的类别和货架），确认后再上传一次真正导入
 const importFile = ref(null);
 const importing = ref(false);
+// 重复编码：每组选保留哪一行，或者都不导入（-1）；默认是系统建议的行（标准库位优先）
+const choices = ref({});
+const dupesOpen = ref(false);
+const recalculating = ref(false);
+const skipCount = computed(() => Object.values(choices.value).filter((v) => v === -1).length);
+const changedCount = computed(() => (importResult.value?.dupes || []).filter((d) => choices.value[d.code] !== d.suggested).length);
+// 选择放在表单字段里传（不放网址，几千组也不会太长）
+const sendImport = (confirm) =>
+  api.upload(`/api/admin/materials/import${confirm ? '?confirm=1' : ''}`, importFile.value, undefined, { choices: JSON.stringify(choices.value) });
+
 async function onImport(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
   importing.value = true;
   try {
-    importResult.value = await api.upload('/api/admin/materials/import', file);
     importFile.value = file;
-    choices.value = Object.fromEntries((importResult.value.dupes || []).map((d) => [d.code, d.choice]));
+    choices.value = {};
+    const r = await sendImport(false);
+    choices.value = Object.fromEntries((r.dupes || []).map((d) => [d.code, d.choice]));
+    importResult.value = r;
   } catch (err) {
+    importFile.value = null;
     toastErr(err);
   } finally {
     importing.value = false;
   }
 }
+// 改了重复编码的选择：停一会儿后按新选择重新预览，上面的数字跟着变
+let recalcTimer;
+let recalcSeq = 0;
+function onChoice() {
+  clearTimeout(recalcTimer);
+  recalcTimer = setTimeout(async () => {
+    const my = ++recalcSeq;
+    recalculating.value = true;
+    try {
+      const r = await sendImport(false);
+      if (my === recalcSeq && importResult.value) importResult.value = r;
+    } catch (err) {
+      toastErr(err);
+    } finally {
+      if (my === recalcSeq) recalculating.value = false;
+    }
+  }, 500);
+}
 async function confirmImport() {
+  clearTimeout(recalcTimer);
+  recalcSeq++;
   importing.value = true;
   try {
-    const q = new URLSearchParams({ confirm: '1', choices: JSON.stringify(choices.value) });
-    const r = await api.upload(`/api/admin/materials/import?${q}`, importFile.value);
+    const r = await sendImport(true);
     importResult.value = r.done ? null : r;
     if (r.done) {
       toast(`导入完成：新增 ${r.created}，更新 ${r.updated}${r.skipped ? `，${r.skipped} 种重复编码没导入` : ''}`);
@@ -206,11 +238,6 @@ async function confirmImport() {
     importing.value = false;
   }
 }
-// 重复编码：每组选保留哪一行，或者都不导入（-1）；默认是系统建议的行（标准库位优先）
-const choices = ref({});
-const dupesOpen = ref(false);
-const skipCount = computed(() => Object.values(choices.value).filter((v) => v === -1).length);
-const changedCount = computed(() => (importResult.value?.dupes || []).filter((d) => choices.value[d.code] !== d.suggested).length);
 const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
 </script>
 
@@ -244,7 +271,7 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
     </div>
     <div v-else-if="importResult" class="card pad preview">
       <div class="row">
-        <b class="grow">导入预览：{{ importFile?.name }}</b>
+        <b class="grow">导入预览：{{ importFile?.name }}<span v-if="recalculating" class="muted small" style="font-weight: 400"> · 按新的选择重新计算中…</span></b>
         <button class="x" aria-label="关闭" @click="importResult = null">×</button>
       </div>
       <ul class="sum">
@@ -259,6 +286,15 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
           </div>
         </li>
         <li v-if="importResult.freeText">货位认不出的 <b class="num">{{ importResult.freeText }}</b> 种（不是 A033-04-05、F32、F38卸货平台 这种写法）：原文写进备注，库位不变，以后人工维护</li>
+        <li v-if="importResult.bareRejected?.length">
+          不带括号、编号超出现有范围的 <b class="num">{{ importResult.bareRejected.reduce((a, b) => a + b.count, 0) }}</b> 种没认（分不清数字归谁，不拿它扩区域），原文进备注。要新建堆放位请在表里写成 <span class="num">C99（国内收料区）</span> 这样：
+          <div class="cats">
+            <span v-for="b in importResult.bareRejected" :key="b.text" class="tag amber">{{ b.text }} <span class="muted num">{{ b.count }}</span></span>
+          </div>
+        </li>
+        <li v-if="importResult.deletedSkipped?.length">
+          已在系统里删除的 <b class="num">{{ importResult.deletedSkipped.length }}</b> 种不导入（不恢复）<span class="muted">：{{ importResult.deletedSkipped.slice(0, 8).map((d) => d.code).join('、') }}{{ importResult.deletedSkipped.length > 8 ? ' 等' : '' }}</span>
+        </li>
         <li v-if="importResult.spotNames.length">
           给 <b class="num">{{ importResult.spotNames.length }}</b> 个堆放位起名：
           <div class="cats">
@@ -281,14 +317,14 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
             <div v-for="d in importResult.dupes" :key="d.code" class="dupe">
               <p class="dupe-h num">{{ d.code }}</p>
               <label v-for="(r, i) in d.rows" :key="i" class="dupe-r" :class="{ on: choices[d.code] === i }">
-                <input v-model="choices[d.code]" type="radio" :value="i" />
+                <input v-model="choices[d.code]" type="radio" :value="i" @change="onChoice" />
                 <span class="muted num">第 {{ r.row }} 行</span>
                 <span class="tag num" :class="r.location ? 'warm' : 'amber'">{{ r.location || '无货位' }}</span>
                 <span class="grow ellipsis">{{ r.name }}<span class="muted"> · {{ [r.spec, r.unit, r.category].filter(Boolean).join(' · ') }}</span></span>
                 <span v-if="i === d.suggested" class="muted small">建议</span>
               </label>
               <label class="dupe-r" :class="{ on: choices[d.code] === -1 }">
-                <input v-model="choices[d.code]" type="radio" :value="-1" />
+                <input v-model="choices[d.code]" type="radio" :value="-1" @change="onChoice" />
                 <span>都不导入</span>
               </label>
             </div>
@@ -304,7 +340,7 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
       </ul>
       <div class="row" style="justify-content: flex-end; gap: 8px">
         <button class="btn" @click="importResult = null">取消</button>
-        <button class="btn primary" :disabled="importing" @click="confirmImport">{{ importing ? '导入中…' : '确认导入' }}</button>
+        <button class="btn primary" :disabled="importing || recalculating" @click="confirmImport">{{ importing ? '导入中…' : '确认导入' }}</button>
       </div>
     </div>
 
@@ -317,7 +353,7 @@ const dl = (url, name) => api.download(url, query(), name).catch(toastErr);
     </div>
     <div class="card">
       <div class="filters">
-        <input v-model="f.q" class="input grow" placeholder="搜索编码、名称、规格、类别或库位" />
+        <input v-model="f.q" class="input grow" placeholder="搜索编码、名称、规格、类别、库位或备注" />
         <div class="fgroup" title="按库位筛选">
           <span class="flabel">库位</span>
           <select v-model="f.area" class="select fsel">

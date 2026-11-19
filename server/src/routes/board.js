@@ -3,9 +3,8 @@ import crypto from 'node:crypto';
 import { db, getSettings, HttpError, dayStart, fmtDate } from '../db.js';
 import { currentRows, VALID } from '../service.js';
 import { materialStatus, worstStatus, bigChanges } from '../../../shared/rules.js';
-import { normalizeLayout, boardView, shelfLabel, shelfShort } from '../../../shared/layout.js';
+import { normalizeLayout, boardView, shelfLabel, shelfShort, locationText } from '../../../shared/layout.js';
 import { snapshot, subscribe } from '../presence.js';
-import { withName } from '../warehouse.js';
 
 function checkToken(req) {
   const want = Buffer.from(getSettings().board_token);
@@ -39,7 +38,7 @@ export function boardData(now = Date.now()) {
           const mats = byLevel.get(l.id) || [];
           return { level: l.level, code: l.code, status: worstStatus(mats.map((m) => materialStatus(m, now, s.overdue_days))), count: mats.length };
         });
-        return { id: sh.id, code: withName(shelfLabel(sh.code), sh.name), short: shelfShort(sh.code), gx: sh.gx, gy: sh.gy, facing: sh.facing, status: worstStatus(lv.map((l) => l.status)), levels: lv };
+        return { id: sh.id, code: locationText(shelfLabel(sh.code), sh.name), short: shelfShort(sh.code), gx: sh.gx, gy: sh.gy, facing: sh.facing, status: worstStatus(lv.map((l) => l.status)), levels: lv };
       }),
     }))
     // 竖着的长条区域在宽屏上横过来画（规则见 boardView，后台布局预览用同一条）
@@ -153,7 +152,7 @@ export function shelfBrief(shelfId) {
 export function shelfDetail(shelfId) {
   const sh = db.prepare('SELECT s.id, s.code, s.name, f.name AS floor FROM shelves s JOIN floors f ON f.id = s.floor_id WHERE s.id = ?').get(shelfId);
   if (!sh) throw new HttpError(404, '货架不存在');
-  sh.code = withName(shelfLabel(sh.code), sh.name);
+  sh.code = locationText(shelfLabel(sh.code), sh.name);
   const mats = db
     .prepare(
       `SELECT m.id, m.code, m.name, m.spec, m.unit, sl.level, sl.code AS location

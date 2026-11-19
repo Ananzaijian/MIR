@@ -96,9 +96,9 @@ export default async function api(app) {
       }
       const kw = String(q).trim();
       if (kw) {
-        where.push(`(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ?)`);
+        where.push(`(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ? OR m.remark LIKE ?)`);
         const like = `%${kw.replace(/[%_]/g, '')}%`;
-        args.push(like, like, like, like, like, like, like);
+        args.push(like, like, like, like, like, like, like, like);
       }
       if (Number(categoryId)) {
         where.push('(c.id = ? OR c.parent_id = ?)');

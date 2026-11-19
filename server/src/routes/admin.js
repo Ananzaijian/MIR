@@ -213,8 +213,8 @@ export default async function admin(app) {
     const kw = String(q.q || '').trim();
     if (kw) {
       const like = `%${kw.replace(/[%_]/g, '')}%`;
-      where.push('(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ?)');
-      args.push(like, like, like, like, like, like, like);
+      where.push('(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ? OR m.remark LIKE ?)');
+      args.push(like, like, like, like, like, like, like, like);
     }
     if (q.unplaced === '1') where.push('m.shelf_level_id IS NULL');
     if (q.location) {
@@ -229,7 +229,7 @@ export default async function admin(app) {
       const p2 = (v) => (v ? String(v).padStart(2, '0') : '__');
       let pattern;
       if (!row) pattern = `${area}%`;
-      else if (listFloors().find((f) => f.name === area)?.layout.kind === 'spot') pattern = `${area}${String(row).padStart(2, '0')}`;
+      else if (JSON.parse(db.prepare('SELECT layout FROM floors WHERE name = ?').get(area)?.layout || '{}').kind === 'spot') pattern = `${area}${String(row).padStart(2, '0')}`;
       else pattern = `${area}${String(row).padStart(3, '0')}-${p2(level)}-${p2(shelf)}`;
       where.push('sl.code LIKE ?');
       args.push(pattern);
@@ -314,10 +314,10 @@ export default async function admin(app) {
     const file = await req.file();
     if (!file) throw bad('没有收到文件');
     const sheet = await readSheet(await file.toBuffer());
-    // 重复编码的选择：{ 编码: 第几行 | -1 都不导入 }，放在查询参数 choices 里（JSON）
+    // 重复编码的选择：{ 编码: 第几行 | -1 都不导入 }，表单字段 choices（JSON，要放在文件前面）
     let choices = {};
     try {
-      choices = JSON.parse(String(req.query.choices || '{}')) || {};
+      choices = JSON.parse(String(file.fields.choices?.value || '{}')) || {};
     } catch {
       throw bad('重复编码的选择格式不对，请重新预览');
     }

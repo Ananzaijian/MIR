@@ -109,6 +109,7 @@ function addOverride() {
 }
 
 function addObstacle(type) {
+  asBoard.value = false; // 标注坐标按编辑方向填，预览切回编辑方向才对得上
   L.value.obstacles.push({ type, x: 0, y: 0, w: type === 'aisle' ? 4 : 1, h: 1, label: { door: '门', pillar: '柱', aisle: '通道', entrance: '入口' }[type] });
 }
 
@@ -318,7 +319,8 @@ async function removeFloor() {
             </div>
           </div>
           <p v-if="!L.obstacles.length" class="muted small">没有。坐标按网格算，左上角是 (0, 0)</p>
-          <table v-else class="grid-t">
+          <p v-else-if="board.rotated" class="muted small" style="margin-bottom: 6px">坐标按右边“编辑方向”的图填（看板上会横过来画）</p>
+          <table v-else class="grid-t" @focusin="asBoard = false">
             <thead><tr><th>类型</th><th>X</th><th>Y</th><th>宽</th><th>高</th><th>文字</th><th></th></tr></thead>
             <tbody>
               <tr v-for="(o, i) in L.obstacles" :key="i">

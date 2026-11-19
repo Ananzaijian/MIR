@@ -59,8 +59,10 @@ export const api = {
   post: (url, body, opts) => request('POST', url, body ?? {}, opts),
   put: (url, body) => request('PUT', url, body ?? {}),
   del: (url) => request('DELETE', url),
-  upload: (url, file, name = 'photo.jpg') => {
+  /** fields：随文件一起传的表单字段（放在文件前面，服务端读文件时就能拿到） */
+  upload: (url, file, name = 'photo.jpg', fields = {}) => {
     const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) fd.append(k, v);
     fd.append('file', file, file.name || name);
     return request('POST', url, fd);
   },
@@ -115,8 +117,8 @@ export function fmtCnDate(ts) {
   const d = new Date(ts);
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
-/** 库位的显示写法：堆放位有名称时是“F38 · 卸货平台” */
-export const locText = (code, name) => (code ? (name ? `${code} · ${name}` : code) : '');
+/** 库位的显示写法：堆放位有名称时是“F38 · 卸货平台”（和服务端共用 shared/layout.js） */
+export { locationText as locText } from '@shared/layout.js';
 
 export function fmtQty(n) {
   if (n == null) return '—';

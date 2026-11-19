@@ -1,6 +1,6 @@
 // 库位：按布局配置生成 / 更新货架和货架层；导入时自动补建；手机端逐级浏览。
 import { db, bad, HttpError } from './db.js';
-import { computeShelves, normalizeLayout, parseLocation, normalizeAreaName, areaSort, levelCode, rowShape, rowLabel, defaultSegments, shelfLabel, normalizeSpotName } from '../../shared/layout.js';
+import { computeShelves, normalizeLayout, parseLocation, normalizeAreaName, areaSort, levelCode, rowShape, rowLabel, defaultSegments, shelfLabel, normalizeSpotName, locationText } from '../../shared/layout.js';
 import { worstStatus } from '../../shared/rules.js';
 
 export function floorView(f) {
@@ -22,8 +22,6 @@ export function spotNames(floorId) {
   return Object.fromEntries(db.prepare(`SELECT code, name FROM shelves WHERE floor_id = ? AND name != ''`).all(floorId).map((s) => [s.code, s.name]));
 }
 
-/** 库位的显示写法：堆放位有名称时是“F38 · 卸货平台” */
-export const withName = (code, name) => (name ? `${code} · ${name}` : code);
 
 /**
  * 保存区域（表里仍叫 floors）并让货架、货架层与布局一致。已绑定物料的库位不能删除。
@@ -130,7 +128,10 @@ export function planLocations(locs) {
       extendSegments(lay, maxRow);
       [lay.rowTo, changed] = [maxRow, true];
     }
-    if (minRow < lay.rowFrom) [lay.rowFrom, changed] = [minRow, true];
+    if (minRow < lay.rowFrom) {
+      extendSegmentsDown(lay, minRow);
+      [lay.rowFrom, changed] = [minRow, true];
+    }
     if (kind === 'rack') {
       for (const [row, rl] of Map.groupBy(list, (l) => l.row)) {
         const cur = rowShape(lay, row);
@@ -184,6 +185,12 @@ function extendSegments(lay, newTo) {
   for (let a = last.to + 1; a <= newTo; a += 10) {
     lay.segments.push({ from: a, to: Math.min(newTo, a + 9), dir: last.dir, start: 'left', rowGap: 'none', gapBefore: 1, offset: last.offset || 0 });
   }
+}
+
+/** 区域往前扩排号（表里出现比现有更小的排号）：新的排并进第一段，不单独成一列 */
+function extendSegmentsDown(lay, newFrom) {
+  const first = lay.segments.find((s) => s.from === lay.rowFrom);
+  if (first) first.from = newFrom;
 }
 
 /** 执行 planLocations 的结果 */
@@ -261,7 +268,7 @@ export function rowDetail(floorId, row, statusOf) {
   const kind = floorView(f).layout.kind;
   const shelves = [...Map.groupBy(areaLevels(floorId, row), (l) => l.shelfId)].map(([id, lv]) => {
     const levels = lv.map(({ id, level, code, count }) => ({ id, level, code, count, status: levelStatus?.get(id) || 'empty' }));
-    return { id, shelf: lv[0].shelf, code: kind === 'spot' ? withName(lv[0].code, lv[0].shelfName) : shelfLabel(lv[0].shelfCode), name: lv[0].shelfName || '', count: levels.reduce((a, b) => a + b.count, 0), status: worstStatus(levels.map((l) => l.status)), levels };
+    return { id, shelf: lv[0].shelf, code: kind === 'spot' ? locationText(lv[0].code, lv[0].shelfName) : shelfLabel(lv[0].shelfCode), name: lv[0].shelfName || '', count: levels.reduce((a, b) => a + b.count, 0), status: worstStatus(levels.map((l) => l.status)), levels };
   });
   return { floorId, area: f.name, kind, row, label: rowLabel(kind, f.name, row), shelves };
 }

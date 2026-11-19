@@ -219,3 +219,32 @@ test('区域往后扩：新的堆放位接在最后一列，补满 10 个再另�
   assert.equal(segs('A').at(-1).split('-')[1], '9');
   assert.equal(segs('A').length, 1);
 });
+
+test('不带括号的名称只认已有堆放位，不拿它扩区域；管理员删掉的物料导入不恢复', async () => {
+  const f = wh.listFloors().find((x) => x.name === 'F');
+  const before = f.layout.rowTo;
+  db.prepare(`INSERT INTO materials (code, name, spec, unit, remark, deleted, created_at) VALUES ('DEL1', '已删物料', '', '个', '', 1, 0)`).run();
+  const p = imp.previewImport(await imp.readSheet(await xlsx([
+    [`F${before + 50}收料区`, 'B1', '扁铁', '', '块', '', 0], // 超出现有范围、又没括号：不认
+    ['F38卸货平台', 'B2', '圆钢', '', '根', '', 0], // F38 已有：认
+    ['F38', 'DEL1', '已删物料', '', '个', '', 0],
+  ])));
+  assert.deepEqual(p.bareRejected, [{ text: `F${before + 50}收料区`, count: 1 }]);
+  assert.deepEqual(p.deletedSkipped, [{ code: 'DEL1', name: '已删物料' }]);
+  assert.equal(p.newShelves, 0);
+  imp.runImport(p);
+  assert.equal(mat('B1').location, null);
+  assert.equal(mat('B2').location, 'F38');
+  assert.equal(mat('DEL1').deleted, 1);
+  assert.equal(wh.listFloors().find((x) => x.name === 'F').layout.rowTo, before);
+});
+
+test('区域往前扩：新的排并进第一段，不单独成一列', async () => {
+  const g = wh.listFloors().find((x) => x.name === 'F');
+  const id = wh.saveFloor(0, 'K', { kind: 'spot', rowFrom: 5, rowTo: 12, segments: [{ from: 5, to: 12 }] });
+  const p = imp.previewImport(await imp.readSheet(await xlsx([['K02', 'K-1', '垫片', '', '个', '', 0]])));
+  imp.runImport(p);
+  const k = wh.listFloors().find((x) => x.id === id).layout;
+  assert.deepEqual(k.segments.map((s) => `${s.from}-${s.to}`), ['2-12']);
+  assert.ok(g);
+});

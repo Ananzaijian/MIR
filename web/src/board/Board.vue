@@ -106,18 +106,21 @@ const refreshText = computed(() => {
 
 // ---- 悬停浮层 ----
 // 总览数据里只有每层的状态和种数，物料明细悬停时再取，按货架缓存到下次刷新
-const briefs = new Map(); // shelfId → ref(levels | null)
+const briefs = new Map(); // shelfId → ref({ levels, failed })
 function brief(shelf) {
   if (!briefs.has(shelf.id)) {
-    const entry = ref(null);
+    const entry = ref({ levels: null, failed: false });
     briefs.set(shelf.id, entry);
     get(`/api/board/shelf/${shelf.id}/brief`)
-      .then((r) => (entry.value = r.levels))
-      .catch(() => briefs.delete(shelf.id));
+      .then((r) => (entry.value = { levels: r.levels, failed: false }))
+      .catch(() => {
+        entry.value = { levels: null, failed: true };
+        briefs.delete(shelf.id); // 下次悬停再取
+      });
   }
   return briefs.get(shelf.id);
 }
-const tipMats = (level) => tip.value?.brief?.find((b) => b.level === level)?.materials || [];
+const tipMats = (level) => tip.value?.brief?.levels?.find((b) => b.level === level)?.materials || [];
 function onHover(shelf, ev) {
   const w = 300;
   const x = ev.clientX + 18 + w > window.innerWidth ? ev.clientX - w - 18 : ev.clientX + 18;
@@ -351,7 +354,8 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
       <div v-for="l in [...tip.shelf.levels].reverse()" :key="l.level" class="tip-lv">
         <p class="tip-lh">第 {{ l.level }} 层</p>
         <p v-if="!l.count" class="muted tip-none">空</p>
-        <p v-else-if="!tip.brief" class="muted tip-none">{{ l.count }} 种物料，加载中…</p>
+        <p v-else-if="tip.brief?.failed" class="muted tip-none">{{ l.count }} 种物料，加载失败，移开再悬停重试</p>
+        <p v-else-if="!tip.brief?.levels" class="muted tip-none">{{ l.count }} 种物料，加载中…</p>
         <div v-for="m in tipMats(l.level)" :key="m.id" class="tip-m">
           <i class="dot" :class="m.status"></i>
           <span class="grow ellipsis">{{ m.name }}</span>

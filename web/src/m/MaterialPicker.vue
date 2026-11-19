@@ -232,7 +232,7 @@ function lastText(m) {
 
     <!-- 搜索 -->
     <div v-else>
-      <Search v-model="q" placeholder="名称、编码、规格、类别或库位" shape="round" autofocus />
+      <Search v-model="q" placeholder="名称、编码、规格、类别、库位或备注" shape="round" autofocus />
       <div class="m-pad filt">
         <div class="seg">
           <button :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我负责的</button>

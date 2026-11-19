@@ -51,15 +51,24 @@ export function parseLocation(text) {
 export function rackShelfCode(area, row, shelf) {
   return `${area}${pad(row, 3)}/${pad(shelf, 2)}`;
 }
+/** 拆货架键：`A033/05` → { row: 'A033', shelf: '05' }；堆放位等不是这种写法的返回 null */
+function parseShelfKey(code) {
+  const m = /^([A-Z]\d{3})\/(\d{2})$/.exec(String(code || ''));
+  return m ? { row: m[1], shelf: m[2] } : null;
+}
 /** 货架的显示名：`A033/05` → `A033 排 05 架`；堆放位原样（`F32`） */
 export function shelfLabel(code) {
-  const m = /^([A-Z]\d{3})\/(\d{2})$/.exec(String(code || ''));
-  return m ? `${m[1]} 排 ${m[2]} 架` : String(code || '');
+  const k = parseShelfKey(code);
+  return k ? `${k.row} 排 ${k.shelf} 架` : String(code || '');
 }
 /** 货架在图上格子里的短写法：每排第一个架写排号，其余写架号 */
 export function shelfShort(code) {
-  const m = /^([A-Z]\d{3})\/(\d{2})$/.exec(String(code || ''));
-  return !m ? String(code || '') : m[2] === '01' ? m[1] : m[2];
+  const k = parseShelfKey(code);
+  return !k ? String(code || '') : k.shelf === '01' ? k.row : k.shelf;
+}
+/** 库位（或货架）的显示写法：堆放位有名称时是“F38 · 卸货平台”；没有编码返回空串 */
+export function locationText(code, name) {
+  return code ? (name ? `${code} · ${name}` : code) : '';
 }
 export function spotCode(area, row) {
   return `${area}${pad(row, 2)}`;
@@ -309,7 +318,8 @@ export function normalizeSpotName(text) {
 /**
  * 导入时认“字母 + 数字 + 中文”的堆放位写法，只认这三种（前后空格忽略）：
  *   `F38卸货平台`、`F38（卸货平台）`、`F38(卸货平台)`
- * 不带括号时名称必须以中文开头（免得 `F382号口` 分不清）。返回 parseLocation 的堆放位结果加 name；不是这种写法返回 null。
+ * 不带括号时名称必须以中文开头，并标 bare: true——这种写法分不清数字归谁（`F382号口` 是 F382 还是 F38 的“2号口”），
+ * 导入时只认已经存在的堆放位，不拿它来扩区域。返回 parseLocation 的堆放位结果加 name（和 bare）；不是这种写法返回 null。
  * 带“X区_”前缀、短横线、字母后跟英文的都不认。
  */
 export function parseNamedSpot(text) {
@@ -319,5 +329,5 @@ export function parseNamedSpot(text) {
   if (!m) return null;
   const loc = parseLocation(`${m[1]}${m[2]}`);
   const name = normalizeSpotName(m[3] ?? m[4]);
-  return loc && name ? { ...loc, name } : null;
+  return loc && name ? { ...loc, name, bare: m[4] != null } : null;
 }
