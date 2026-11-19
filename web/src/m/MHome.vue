@@ -5,6 +5,8 @@ import { showConfirmDialog, showToast, Pagination } from 'vant';
 import { api, session, setSession, fmtAgo } from '@/api';
 import { draft, startDraft, reloadDraft } from './draft';
 import Figure from '@/components/Figure.vue';
+import MyCategories from './MyCategories.vue';
+import { cats, loadCats, bigNames } from './categories.js';
 
 const router = useRouter();
 const list = ref(null);
@@ -31,7 +33,12 @@ async function load() {
     error.value = e.message;
   }
 }
-onMounted(load);
+const showCats = ref(false);
+const mineText = computed(() => (cats.mine.length ? bigNames(cats.mine).join('、') : '未设置（不限）'));
+onMounted(() => {
+  load();
+  loadCats(true).catch(() => {});
+});
 // 翻页后回到列表顶部
 watch(page, async () => {
   await load();
@@ -84,6 +91,12 @@ async function logout() {
         <Figure kind="box" :size="92" />
       </button>
 
+      <button class="m-card tap mine" @click="showCats = true">
+        <span class="muted small">我负责的大类</span>
+        <span class="grow ellipsis">{{ mineText }}</span>
+        <span class="muted">修改 ›</span>
+      </button>
+
       <div class="kpis">
         <div class="m-card">
           <p class="muted small">今天已登记</p>
@@ -115,12 +128,23 @@ async function logout() {
         </div>
         <span class="muted">›</span>
       </RouterLink>
+      <MyCategories v-model:show="showCats" />
       <Pagination v-if="total > size" v-model="page" class="pg" :total-items="total" :items-per-page="size" mode="simple" prev-text="上一页" next-text="下一页" />
     </div>
   </div>
 </template>
 
 <style scoped>
+.mine {
+  width: 100%;
+  border: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  font-size: 14.5px;
+  margin-bottom: 10px;
+}
 .head {
   display: flex;
   align-items: flex-end;

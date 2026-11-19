@@ -28,6 +28,7 @@ const routes = [
       { path: 'rejections', component: () => import('./admin/Rejections.vue'), meta: { title: '驳回记录' } },
       { path: 'review', redirect: '/admin/rejections' },
       { path: 'materials', component: () => import('./admin/Materials.vue'), meta: { title: '物料' } },
+      { path: 'categories', component: () => import('./admin/Categories.vue'), meta: { title: '物料类别' } },
       { path: 'layout', component: () => import('./admin/LayoutEdit.vue'), meta: { title: '仓库布局' } },
       { path: 'users', component: () => import('./admin/Users.vue'), meta: { title: '人员' } },
       { path: 'settings', component: () => import('./admin/Settings.vue'), meta: { title: '设置' } },

@@ -71,7 +71,10 @@ export function entranceCell(grid, obstacles = []) {
  * 取货面那格走不了就换其他三面，再不行找最近的空格。
  */
 export function standSpot(grid, shelf) {
-  const order = shelf.facing === 'N' ? [[0, -1], [0, 1], [-1, 0], [1, 0]] : [[0, 1], [0, -1], [-1, 0], [1, 0]];
+  const D = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+  const front = D[shelf.facing] || D.S;
+  const side = front[0] ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]]; // 取货面、背面都站不了，再试两侧
+  const order = [front, [-front[0], -front[1]], ...side];
   for (const [dx, dy] of order) {
     const x = shelf.gx + dx, y = shelf.gy + dy;
     if (grid.stand(x, y)) return { cell: { x, y }, x: x + 0.5 - dx * 0.22, y: y + 0.5 - dy * 0.22 };

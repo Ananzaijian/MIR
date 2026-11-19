@@ -1,6 +1,6 @@
 <script setup>
 import { ref, reactive, onMounted, computed, watch } from 'vue';
-import { api, fmtAgo, fmtQty, fmtDelta } from '@/api';
+import { api, fmtAgo, fmtQty, fmtDelta, locText } from '@/api';
 import { toastErr } from '@/ui';
 import Pager from '@/components/Pager.vue';
 
@@ -70,7 +70,7 @@ async function exportXlsx() {
           </thead>
           <tbody>
             <tr v-for="r in paged" :key="r.id">
-              <td class="num">{{ r.location || '—' }}</td>
+              <td class="num">{{ locText(r.location, r.locationName) || '—' }}</td>
               <td class="num muted">{{ r.code }}</td>
               <td>{{ r.name }}</td>
               <td class="ink2">{{ r.spec }}</td>

@@ -3,14 +3,17 @@ import ExcelJS from 'exceljs';
 import crypto from 'node:crypto';
 import { db, audit, bad, HttpError, hashPassword, getSettings, setSetting, DEFAULT_SETTINGS, parseDay, fmtTime, dayStart } from '../db.js';
 import { needAdmin } from './api.js';
-import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView } from '../warehouse.js';
+import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView, spotNames } from '../warehouse.js';
 import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, rejectItems, unrejectItem } from '../service.js';
 import { ITEM_STATUS_TEXT, REJECT_TEXT } from '../../../shared/rules.js';
+import { normalizeAreaName } from '../../../shared/layout.js';
 import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 import { lanHosts } from '../net.js';
+import { readSheet, previewImport, runImport, previewView } from '../importer.js';
+import { categoryTree, checkCategoryId, createCategory, renameCategory, mergeCategory, deleteCategory, userBigIds, setUserBigIds } from '../categories.js';
 
-const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', purge: '清理', reset: '重置' };
-const AUDIT_ENTITY = { inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '区域布局', settings: '配置', photos: '照片', board_token: '看板链接' };
+const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', merge: '合并', purge: '清理', reset: '重置' };
+const AUDIT_ENTITY = { category: '类别', inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '区域布局', settings: '配置', photos: '照片', board_token: '看板链接' };
 
 // ---------- Excel ----------
 async function sendXlsx(reply, filename, sheetName, columns, rows) {
@@ -33,6 +36,7 @@ const MATERIAL_XLSX = [
   { header: '名称', key: 'name', width: 24 },
   { header: '规格型号', key: 'spec', width: 22 },
   { header: '单位', key: 'unit', width: 8 },
+  { header: '物料类别', key: 'category', width: 20 },
   { header: '库位', key: 'location', width: 14 },
   { header: '备注', key: 'remark', width: 24 },
 ];
@@ -49,6 +53,7 @@ function materialInput(b) {
     unit: String(b.unit ?? '').trim(),
     remark: String(b.remark ?? '').trim(),
     levelId: resolveLocation(b.location),
+    categoryId: checkCategoryId(b.categoryId),
   };
 }
 
@@ -58,15 +63,15 @@ function upsertMaterial(m, id) {
   if (same && same.id !== id && !same.deleted) throw bad(`编码 ${m.code} 已存在`);
   if (id) {
     if (same && same.id !== id) db.prepare(`UPDATE materials SET code = code || '#' || id WHERE id = ?`).run(same.id);
-    db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ? WHERE id = ?').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, id);
+    db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ?, category_id = ? WHERE id = ?').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, m.categoryId, id);
     return id;
   }
   if (same) {
-    db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ?, deleted = 0 WHERE id = ?').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, same.id);
+    db.prepare('UPDATE materials SET code = ?, name = ?, spec = ?, unit = ?, remark = ?, shelf_level_id = ?, category_id = ?, deleted = 0 WHERE id = ?').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, m.categoryId, same.id);
     return same.id;
   }
   return Number(
-    db.prepare('INSERT INTO materials (code, name, spec, unit, remark, shelf_level_id, created_at) VALUES (?,?,?,?,?,?,?)').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, Date.now()).lastInsertRowid,
+    db.prepare('INSERT INTO materials (code, name, spec, unit, remark, shelf_level_id, category_id, created_at) VALUES (?,?,?,?,?,?,?,?)').run(m.code, m.name, m.spec, m.unit, m.remark, m.levelId, m.categoryId, Date.now()).lastInsertRowid,
   );
 }
 
@@ -80,15 +85,17 @@ export default async function admin(app) {
   app.addHook('preHandler', needAdmin);
 
   // ================= 账号 =================
-  app.get('/users', async () =>
-    db
+  app.get('/users', async () => {
+    const bigs = Map.groupBy(db.prepare('SELECT user_id, category_id FROM user_categories').all(), (r) => r.user_id);
+    return db
       .prepare(
         `SELECT u.id, u.username, u.name, u.role, u.enabled, u.created_at AS createdAt,
           (SELECT MAX(submitted_at) FROM inspections i WHERE i.user_id = u.id AND i.status = 'submitted') AS lastAt
          FROM users u ORDER BY u.role, u.username`,
       )
-      .all(),
-  );
+      .all()
+      .map((u) => ({ ...u, bigIds: (bigs.get(u.id) || []).map((r) => r.category_id) }));
+  });
 
   const adminCount = () => db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND enabled = 1`).get().n;
 
@@ -101,8 +108,12 @@ export default async function admin(app) {
     if (String(b.password || '').length < 6) throw bad('密码至少 6 位');
     if (!['inspector', 'admin'].includes(b.role)) throw bad('角色不对');
     if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username)) throw bad('账号已存在');
-    const id = Number(db.prepare('INSERT INTO users (username, password_hash, name, role, created_at) VALUES (?,?,?,?,?)').run(username, hashPassword(b.password), name, b.role, Date.now()).lastInsertRowid);
-    audit(req.user.id, 'create', 'user', id, { username, name, role: b.role });
+    const id = db.transaction(() => {
+      const id = Number(db.prepare('INSERT INTO users (username, password_hash, name, role, created_at) VALUES (?,?,?,?,?)').run(username, hashPassword(b.password), name, b.role, Date.now()).lastInsertRowid);
+      if (b.bigIds) setUserBigIds(id, b.bigIds);
+      return id;
+    })();
+    audit(req.user.id, 'create', 'user', id, { username, name, role: b.role, bigIds: b.bigIds });
     return { id };
   });
 
@@ -120,13 +131,14 @@ export default async function admin(app) {
     if (losingAdmin && id === req.user.id) throw bad('不能停用或降级自己的账号');
     if (losingAdmin && adminCount() <= 1) throw bad('至少要保留一个可用的管理员');
     db.prepare('UPDATE users SET name = ?, role = ?, enabled = ? WHERE id = ?').run(name, role, enabled, id);
+    if (b.bigIds) setUserBigIds(id, b.bigIds);
     if (b.password != null && b.password !== '') {
       if (String(b.password).length < 6) throw bad('密码至少 6 位');
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.password), id);
       if (id !== req.user.id) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     }
     if (!enabled) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    audit(req.user.id, 'update', 'user', id, { name, role, enabled, passwordReset: !!b.password });
+    audit(req.user.id, 'update', 'user', id, { name, role, enabled, bigIds: b.bigIds, passwordReset: !!b.password });
     return { ok: true };
   });
 
@@ -153,21 +165,44 @@ export default async function admin(app) {
         .all()
         .map((r) => [r.id, r.n]),
     );
-    return listFloors().map((f) => ({ ...f, materials: counts.get(f.id) || 0 }));
+    return listFloors().map((f) => ({ ...f, materials: counts.get(f.id) || 0, names: f.layout.kind === 'spot' ? spotNames(f.id) : {} }));
   });
   app.post('/floors', async (req) => {
-    const id = saveFloor(0, req.body?.name, req.body?.layout);
+    const id = saveFloor(0, req.body?.name, req.body?.layout, req.body?.names);
     audit(req.user.id, 'create', 'floor', id, { name: req.body?.name });
     return floorView(db.prepare('SELECT * FROM floors WHERE id = ?').get(id));
   });
   app.put('/floors/:id', async (req) => {
-    const id = saveFloor(Number(req.params.id), req.body?.name, req.body?.layout);
-    audit(req.user.id, 'update', 'floor', id, { layout: req.body?.layout });
+    const id = saveFloor(Number(req.params.id), req.body?.name, req.body?.layout, req.body?.names);
+    audit(req.user.id, 'update', 'floor', id, { layout: req.body?.layout, names: req.body?.names });
     return floorView(db.prepare('SELECT * FROM floors WHERE id = ?').get(id));
   });
   app.delete('/floors/:id', async (req) => {
     deleteFloor(Number(req.params.id));
     audit(req.user.id, 'delete', 'floor', Number(req.params.id), null);
+    return { ok: true };
+  });
+
+  // ================= 类别 =================
+  app.get('/categories', async () => categoryTree());
+  app.post('/categories', async (req) => {
+    const id = createCategory(req.body?.parentId, req.body?.name);
+    audit(req.user.id, 'create', 'category', id, req.body);
+    return { id };
+  });
+  app.put('/categories/:id', async (req) => {
+    const old = renameCategory(Number(req.params.id), req.body?.name);
+    audit(req.user.id, 'update', 'category', old.id, { before: old.name, after: req.body?.name });
+    return { ok: true };
+  });
+  app.post('/categories/:id/merge', async (req) => {
+    const r = mergeCategory(Number(req.params.id), Number(req.body?.into));
+    audit(req.user.id, 'merge', 'category', Number(req.body?.into), r);
+    return { ok: true };
+  });
+  app.delete('/categories/:id', async (req) => {
+    const old = deleteCategory(Number(req.params.id));
+    audit(req.user.id, 'delete', 'category', old.id, { name: old.name });
     return { ok: true };
   });
 
@@ -178,10 +213,32 @@ export default async function admin(app) {
     const kw = String(q.q || '').trim();
     if (kw) {
       const like = `%${kw.replace(/[%_]/g, '')}%`;
-      where.push('(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ?)');
-      args.push(like, like, like, like);
+      where.push('(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ?)');
+      args.push(like, like, like, like, like, like, like);
     }
     if (q.unplaced === '1') where.push('m.shelf_level_id IS NULL');
+    if (q.location) {
+      where.push('sl.code = ?');
+      args.push(String(q.location));
+    }
+    // 按库位逐级筛：area（区域字母）→ row（排号，堆放区是堆放位号）→ level（层）→ shelf（架）；库位编码是 排-层-架
+    const area = normalizeAreaName(q.area);
+    if (area) {
+      const n = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+      const [row, level, shelf] = [n(q.row), n(q.level), n(q.shelf)];
+      const p2 = (v) => (v ? String(v).padStart(2, '0') : '__');
+      let pattern;
+      if (!row) pattern = `${area}%`;
+      else if (listFloors().find((f) => f.name === area)?.layout.kind === 'spot') pattern = `${area}${String(row).padStart(2, '0')}`;
+      else pattern = `${area}${String(row).padStart(3, '0')}-${p2(level)}-${p2(shelf)}`;
+      where.push('sl.code LIKE ?');
+      args.push(pattern);
+    }
+    if (q.categoryId === 'none') where.push('m.category_id IS NULL');
+    else if (Number(q.categoryId)) {
+      where.push('(c.id = ? OR c.parent_id = ?)');
+      args.push(Number(q.categoryId), Number(q.categoryId));
+    }
     return { sql: where.join(' AND '), args };
   };
 
@@ -194,6 +251,18 @@ export default async function admin(app) {
     return { total, rows };
   });
 
+  // 批量设库位（或清空）：只改库位，不动别的资料
+  app.post('/materials/locate', async (req) => {
+    const ids = [...new Set((req.body?.ids || []).map(Number).filter(Number.isInteger))];
+    if (!ids.length) throw bad('没有选物料');
+    const levelId = resolveLocation(req.body?.location);
+    const before = db.prepare(`SELECT m.id, m.code, sl.code AS location FROM materials m LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id WHERE m.deleted = 0 AND m.id IN (${ids.join(',')})`).all();
+    if (before.length !== ids.length) throw bad('有物料不存在或已删除，请刷新后重试');
+    db.prepare(`UPDATE materials SET shelf_level_id = ? WHERE id IN (${ids.join(',')})`).run(levelId);
+    audit(req.user.id, 'update', 'material', ids.length === 1 ? ids[0] : null, { locate: req.body?.location || null, before });
+    return { ok: true, count: ids.length };
+  });
+
   app.get('/materials/export', async (req, reply) => {
     const { sql, args } = materialWhere(req.query);
     const rows = db.prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${sql} ORDER BY m.code`).all(...args);
@@ -202,7 +271,8 @@ export default async function admin(app) {
 
   app.get('/materials/template', async (req, reply) =>
     sendXlsx(reply, '物料导入模板.xlsx', '物料', MATERIAL_XLSX, [
-      { code: 'M-0001', name: '六角螺栓', spec: 'M8×30 镀锌', unit: '盒', location: '1F-A01-1', remark: '示例行，导入前请删除' },
+      { code: 'M-0001', name: '六角螺栓', spec: 'M8×30 镀锌', unit: '盒', category: '紧固件_螺栓', location: 'A001-01-01', remark: '示例行，导入前请删除' },
+      { code: 'M-0002', name: '编织袋', spec: '50cm×67cm', unit: '个', category: '辅材_包装', location: 'F32', remark: '堆放区的库位只写区域和编号' },
     ]),
   );
 
@@ -238,60 +308,27 @@ export default async function admin(app) {
     return { ok: true };
   });
 
-  // Excel 导入：先整表校验，有一行出错就整体不导入，并逐行报告
+  // Excel 导入：先整表校验，有一行出错就整体不导入，并逐行报告。
+  // 不带 confirm=1 只预览（将新建的类别、区域、排、货架）；带 confirm=1 才真正导入
   app.post('/materials/import', async (req) => {
     const file = await req.file();
     if (!file) throw bad('没有收到文件');
-    const wb = new ExcelJS.Workbook();
+    const sheet = await readSheet(await file.toBuffer());
+    // 重复编码的选择：{ 编码: 第几行 | -1 都不导入 }，放在查询参数 choices 里（JSON）
+    let choices = {};
     try {
-      await wb.xlsx.load(await file.toBuffer());
+      choices = JSON.parse(String(req.query.choices || '{}')) || {};
     } catch {
-      throw bad('无法读取这个文件，请使用 .xlsx 格式（可以先下载导入模板）');
+      throw bad('重复编码的选择格式不对，请重新预览');
     }
-    const ws = wb.worksheets[0];
-    if (!ws) throw bad('文件里没有工作表');
-    const text = (cell) => String(cell.text ?? '').trim();
-    const head = {};
-    ws.getRow(1).eachCell((cell, col) => {
-      const h = text(cell).replace(/\s/g, '');
-      const key = { 编码: 'code', 物料编码: 'code', 名称: 'name', 物料名称: 'name', 规格型号: 'spec', 规格: 'spec', 型号: 'spec', 单位: 'unit', 库位: 'location', 备注: 'remark' }[h];
-      if (key) head[key] = col;
-    });
-    const missing = ['code', 'name'].filter((k) => !head[k]);
-    if (missing.length) throw bad('表头缺少必需的列：编码、名称。请参考导入模板。');
-
-    const errors = [];
-    const parsed = [];
-    const seen = new Map();
-    for (let i = 2; i <= ws.rowCount; i++) {
-      const row = ws.getRow(i);
-      const b = {};
-      for (const [k, col] of Object.entries(head)) b[k] = text(row.getCell(col));
-      if (!Object.values(b).some(Boolean)) continue; // 空行
-      try {
-        const m = materialInput(b);
-        const key = m.code.toLowerCase();
-        if (seen.has(key)) throw bad(`编码 ${m.code} 与第 ${seen.get(key)} 行重复`);
-        seen.set(key, i);
-        parsed.push(m);
-      } catch (e) {
-        errors.push({ row: i, code: b.code || '', message: e.message });
-      }
+    const preview = previewImport(sheet, choices);
+    if (!preview.ok || req.query.confirm !== '1') {
+      if (!preview.materials && !preview.skipped && preview.ok) throw bad('文件里没有数据行');
+      return previewView(preview);
     }
-    if (errors.length) return { ok: false, errors, total: parsed.length + errors.length };
-    if (!parsed.length) throw bad('文件里没有数据行');
-    let created = 0;
-    let updated = 0;
-    db.transaction(() => {
-      for (const m of parsed) {
-        const ex = db.prepare('SELECT id, deleted FROM materials WHERE code = ? COLLATE NOCASE').get(m.code);
-        upsertMaterial(m, ex && !ex.deleted ? ex.id : 0);
-        if (ex && !ex.deleted) updated++;
-        else created++;
-      }
-    })();
-    audit(req.user.id, 'import', 'material', null, { created, updated });
-    return { ok: true, created, updated };
+    const r = runImport(preview);
+    audit(req.user.id, 'import', 'material', null, { ...r, skipped: preview.skipped, newCategories: preview.newCategories.length, newShelves: preview.newShelves, spotNames: preview.spotNames.length });
+    return { ...previewView(preview), done: true, ...r };
   });
 
   // ================= 驳回 =================

@@ -21,7 +21,7 @@ before(async () => {
   dbm.migrate();
   svc = await import('../src/service.js');
   ({ saveFloor } = await import('../src/warehouse.js'));
-  saveFloor(0, '1F', { rowCount: 1, perRow: 2, levels: 2 });
+  saveFloor(0, 'A', { kind: 'rack', rowFrom: 1, rowTo: 1, shelves: 2, levels: 2 });
   const user = (username, name, role) =>
     ({ id: Number(db.prepare('INSERT INTO users (username, password_hash, name, role, created_at) VALUES (?,?,?,?,?)').run(username, 'x', name, role, T0).lastInsertRowid), name });
   admin = db.prepare(`SELECT id, name FROM users WHERE role = 'admin'`).get();
@@ -30,9 +30,9 @@ before(async () => {
   const level = (code) => db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get(code).id;
   const mat = (code, loc) =>
     Number(db.prepare('INSERT INTO materials (code, name, shelf_level_id, created_at) VALUES (?,?,?,?)').run(code, `物料${code}`, level(loc), T0).lastInsertRowid);
-  m1 = mat('T1', '1F-A01-1');
-  m2 = mat('T2', '1F-A01-2');
-  m3 = mat('T3', '1F-A02-1');
+  m1 = mat('T1', 'A001-01-01');
+  m2 = mat('T2', 'A001-01-02');
+  m3 = mat('T3', 'A001-02-01');
 });
 
 after(() => {
@@ -168,19 +168,19 @@ test('库位状态聚合：货架层取最严重的，被驳回的记录不算�
   const level = (code) => db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get(code).id;
   assert.equal(byMaterial.get(m1).status, 'done'); // 今天重交过
   assert.equal(byMaterial.get(m2).status, 'rejected'); // 张三自己还有一条待重交
-  assert.equal(byLevel.get(level('1F-A01-1')), 'done');
-  assert.equal(byLevel.get(level('1F-A01-2')), 'rejected');
-  assert.equal(byLevel.get(level('1F-A02-2')), undefined); // 空层
+  assert.equal(byLevel.get(level('A001-01-01')), 'done');
+  assert.equal(byLevel.get(level('A001-01-02')), 'rejected');
+  assert.equal(byLevel.get(level('A001-02-02')), undefined); // 空层
   // 王五看不到张三的红色；m2 今天那条被驳回了不算，最近有效的是好多天前的 → 超期
   assert.equal(svc.locationStatus(wang.id, now).byMaterial.get(m2).status, 'overdue');
 });
 
-// 新建一个物料，放在空着的 1F-A02-2
+// 新建一个物料，放在空着的 A001-02-02
 const newMat = (code) =>
   Number(
     db
       .prepare('INSERT INTO materials (code, name, shelf_level_id, created_at) VALUES (?,?,?,?)')
-      .run(code, `物料${code}`, db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get('1F-A02-2').id, T0).lastInsertRowid,
+      .run(code, `物料${code}`, db.prepare('SELECT id FROM shelf_levels WHERE code = ?').get('A001-02-02').id, T0).lastInsertRowid,
   );
 
 test('撤回覆盖记录：被它覆盖的驳回记录恢复为待重交；重新提交后再次结案', () => {

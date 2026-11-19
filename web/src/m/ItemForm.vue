@@ -2,7 +2,7 @@
 // 登记一条记录：数量 + 1～3 张照片。
 import { ref, computed } from 'vue';
 import { NavBar, Loading, showToast, showImagePreview } from 'vant';
-import { api } from '@/api';
+import { api, locText } from '@/api';
 
 const props = defineProps({
   material: { type: Object, required: true },
@@ -81,7 +81,7 @@ function save() {
       <div class="m-card">
         <p class="name">{{ material.name }}</p>
         <p class="ink2 small">{{ [material.spec, material.code].filter(Boolean).join(' · ') }}</p>
-        <p style="margin-top: 8px"><span class="tag warm">{{ material.location || '未分配库位' }}</span></p>
+        <p style="margin-top: 8px"><span class="tag warm">{{ locText(material.location, material.locationName) || '未分配库位' }}</span></p>
       </div>
       <p v-if="note" class="m-card note">{{ note }}</p>
       <p v-if="hint" class="m-card hint">{{ hint }}</p>

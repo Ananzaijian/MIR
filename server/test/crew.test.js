@@ -5,7 +5,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildGrid, findPath, standSpot, entranceCell, nearestFree, PILLAR_INSET, route, reached } from '../../shared/walk.js';
-import { computeShelves } from '../../shared/layout.js';
+// 寻路测试只关心货架占哪些格子：沿用旧的“几排 × 每排几个”的摆法生成货架格子
+function computeShelves(l) {
+  const out = [];
+  let gy = 0;
+  for (let i = 0; i < l.rowCount; i++) {
+    const r = l.rows?.[i] || {};
+    gy += r.gapBefore ?? (i > 0 && i % 2 === 0 ? 1 : 0);
+    const row = String.fromCharCode(65 + i);
+    for (let n = 1; n <= (r.count ?? l.perRow); n++) {
+      const gaps = (l.colGaps || []).filter((g) => g < n).length;
+      out.push({ row, idx: n, code: `${row}${String(n).padStart(2, '0')}`, gx: (r.offset || 0) + n - 1 + gaps, gy, facing: r.facing === 'N' ? 'N' : 'S' });
+    }
+    gy += 1;
+  }
+  return out;
+}
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-crew-'));
 process.env.MIR_DATA = dir;
@@ -18,9 +33,9 @@ before(async () => {
   dbm.migrate();
   presence = await import('../src/presence.js');
   const { saveFloor } = await import('../src/warehouse.js');
-  saveFloor(0, '1F', { rowCount: 2, perRow: 3, levels: 2 });
+  saveFloor(0, 'A', { kind: 'rack', rowFrom: 1, rowTo: 2, shelves: 3, levels: 2 });
   zhang = { id: Number(db.prepare(`INSERT INTO users (username, password_hash, name, role, created_at) VALUES ('zhang','x','张三','inspector',0)`).run().lastInsertRowid), role: 'inspector', name: '张三' };
-  const lv = db.prepare(`SELECT id, shelf_id FROM shelf_levels WHERE code = '1F-A02-1'`).get();
+  const lv = db.prepare(`SELECT id, shelf_id FROM shelf_levels WHERE code = 'A001-02-01'`).get();
   levelId = lv.id;
   shelfId = lv.shelf_id;
   const { buildApp } = await import('../src/index.js');

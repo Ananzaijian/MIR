@@ -39,7 +39,7 @@ function onSave({ qty, photos }) {
   const e = editing.value;
   const m = e.material;
   const row = {
-    material: { id: m.id, code: m.code, name: m.name, spec: m.spec, unit: m.unit, location: m.location, lastAt: m.lastAt, lastUser: m.lastUser, lastByMe: m.lastByMe, myRejected: m.myRejected },
+    material: { id: m.id, code: m.code, name: m.name, spec: m.spec, unit: m.unit, location: m.location, locationName: m.locationName, lastAt: m.lastAt, lastUser: m.lastUser, lastByMe: m.lastByMe, myRejected: m.myRejected },
     qty,
     photos,
   };

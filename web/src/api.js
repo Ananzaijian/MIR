@@ -115,6 +115,9 @@ export function fmtCnDate(ts) {
   const d = new Date(ts);
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
+/** 库位的显示写法：堆放位有名称时是“F38 · 卸货平台” */
+export const locText = (code, name) => (code ? (name ? `${code} · ${name}` : code) : '');
+
 export function fmtQty(n) {
   if (n == null) return '—';
   return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);

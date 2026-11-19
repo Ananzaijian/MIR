@@ -1,57 +1,82 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { materialStatus, shelfStatus, worstStatus, bigChanges } from '../../shared/rules.js';
-import { parseLocation, computeShelves, normalizeLayout, locationCode, normalizeAreaName, areaSort } from '../../shared/layout.js';
+import { parseLocation, computeShelves, normalizeLayout, levelCode, rowLabel, normalizeAreaName, areaSort, defaultSegments, shelfLabel, shelfShort } from '../../shared/layout.js';
 
 // ---------- 库位解析 ----------
-test('库位解析：标准格式', () => {
-  assert.deepEqual(parseLocation('2F-A03-2'), { floor: '2F', row: 'A', idx: 3, level: 2, shelf: 'A03' });
-  assert.deepEqual(parseLocation(' 1f-b12-4 '), { floor: '1F', row: 'B', idx: 12, level: 4, shelf: 'B12' });
-  assert.equal(parseLocation('2F－A3－2').shelf, 'A03'); // 全角横线、不补零
-  assert.equal(locationCode('2F', 'A', 3, 2), '2F-A03-2');
+test('库位解析：货架区 A033-04-05 是 排-层-架', () => {
+  assert.deepEqual(parseLocation('A033-04-05'), { kind: 'rack', area: 'A', row: 33, level: 4, shelf: 5, shelfCode: 'A033/05', code: 'A033-04-05' });
+  assert.equal(parseLocation(' b12-3-4 ').code, 'B012-03-04'); // 小写、不补零
+  assert.equal(parseLocation('H006－08－03').code, 'H006-08-03'); // 全角横线
+  assert.equal(levelCode('rack', 'A', 5, 2, 3), 'A005-03-02'); // 第 5 排、第 2 架、第 3 层
+  assert.equal(rowLabel('rack', 'A', 5), 'A005');
+  assert.equal(shelfLabel('A033/05'), 'A033 排 05 架');
+  assert.equal(shelfLabel('F32'), 'F32');
+  assert.deepEqual(['A033/01', 'A033/05', 'F32'].map(shelfShort), ['A033', '05', 'F32']);
 });
 
-test('库位解析：区域可以是字母或楼层', () => {
-  assert.deepEqual(parseLocation('A-B03-2'), { floor: 'A', row: 'B', idx: 3, level: 2, shelf: 'B03' });
-  assert.deepEqual(parseLocation('c-a1-1'), { floor: 'C', row: 'A', idx: 1, level: 1, shelf: 'A01' });
-  assert.equal(parseLocation('B1-A01-1').floor, 'B1');
-  assert.equal(parseLocation('02F-A01-1').floor, '2F'); // 楼层写法去掉前导 0
-  assert.equal(locationCode('A', 'B', 3, 2), 'A-B03-2');
+test('库位解析：堆放区 F32', () => {
+  assert.deepEqual(parseLocation('F32'), { kind: 'spot', area: 'F', row: 32, shelf: 1, level: 1, shelfCode: 'F32', code: 'F32' });
+  assert.equal(parseLocation('e6').code, 'E06');
+  assert.equal(levelCode('spot', 'F', 6, 1, 1), 'F06');
 });
 
-test('区域名称：规范化与排序', () => {
+test('区域名称：1 个字母', () => {
   assert.equal(normalizeAreaName(' a '), 'A');
-  assert.equal(normalizeAreaName('1f'), '1F');
-  assert.equal(normalizeAreaName('02F'), '2F');
-  for (const bad of ['', null, '0F', 'A-1', 'ABCDE', '一区', 'A B']) assert.equal(normalizeAreaName(bad), null, String(bad));
-  const names = ['B', '2F', 'A', '10F', '1F'];
-  names.sort((x, y) => areaSort(x) - areaSort(y) || x.localeCompare(y));
-  assert.deepEqual(names, ['1F', '2F', '10F', 'A', 'B']);
+  for (const bad of ['', null, '1F', 'AB', '一区', 'A1']) assert.equal(normalizeAreaName(bad), null, String(bad));
+  assert.ok(areaSort('A') < areaSort('B'));
 });
 
 test('库位解析：非法格式返回 null', () => {
-  for (const bad of ['', null, 'A03-2', '2F-A03', '2F-03-2', '2F-AA03-2', '2F-A00-2', '2F-A03-0', '0F-A01-1', '二楼A03']) {
+  for (const bad of ['', null, 'A000-01-01', 'A001-00-01', 'A001-01-00', 'A1001-01-01', 'AB01', '2F-A03-2', 'F区_F-12', 'F38（卸货平台）', 'F0', 'A001-01']) {
     assert.equal(parseLocation(bad), null, String(bad));
   }
 });
 
 // ---------- 布局 ----------
-test('布局：按排、偏移、通道生成货架坐标', () => {
-  const shelves = computeShelves({
-    rowCount: 2, perRow: 4, levels: 3, colGaps: [2],
-    rows: [{ gapBefore: 1 }, { offset: 1, facing: 'N', count: 3, gapBefore: 0 }],
-  });
-  assert.equal(shelves.length, 7);
-  assert.deepEqual(shelves.slice(0, 4).map((s) => [s.code, s.gx, s.gy]), [['A01', 0, 1], ['A02', 1, 1], ['A03', 3, 1], ['A04', 4, 1]]);
-  assert.deepEqual(shelves.slice(4).map((s) => [s.code, s.gx, s.gy, s.facing]), [['B01', 1, 2, 'N'], ['B02', 2, 2, 'N'], ['B03', 4, 2, 'N']]);
+test('布局：U 型两列，01 号货架靠中间，排号一列往下一列往上', () => {
+  const l = { kind: 'rack', rowFrom: 1, rowTo: 4, shelves: 3, levels: 2, segments: [
+    { from: 1, to: 2, dir: 'down', start: 'right', rowGap: 'pair' },
+    { from: 3, to: 4, dir: 'up', start: 'left', rowGap: 'pair', gapBefore: 2 },
+  ] };
+  const at = Object.fromEntries(computeShelves(l, 'A').map((s) => [s.code, [s.gx, s.gy, s.facing]]));
+  // 左列：A001 在上，01 号货架在最右（x=2）；A002 背靠背在下面
+  assert.deepEqual(at['A001/01'], [2, 1, 'N']);
+  assert.deepEqual(at['A001/03'], [0, 1, 'N']);
+  assert.deepEqual(at['A002/01'], [2, 2, 'S']);
+  // 右列隔 2 格通道：从下往上，A004 和 A001 同一行，01 号货架在最左（x=5）
+  assert.deepEqual(at['A004/01'], [5, 1, 'N']);
+  assert.deepEqual(at['A003/01'], [5, 2, 'S']);
+  assert.deepEqual(at['A004/03'], [7, 1, 'N']);
+});
+
+test('布局：个别排货架数、层数不同；没分段的排补在最右', () => {
+  const l = normalizeLayout({ kind: 'rack', rowFrom: 1, rowTo: 5, shelves: 4, levels: 3, overrides: [{ row: 2, shelves: 2, levels: 5 }, { row: 3, shelves: 4, levels: 3 }], segments: [{ from: 1, to: 3 }] });
+  assert.deepEqual(l.overrides, [{ row: 2, shelves: 2, levels: 5 }]); // 和默认一样的去掉
+  assert.deepEqual(l.segments.map((s) => [s.from, s.to]), [[1, 3], [4, 5]]);
+  const sh = computeShelves(l, 'B');
+  assert.equal(sh.filter((s) => s.row === 2).length, 2);
+  assert.equal(sh.find((s) => s.row === 2).levels, 5);
+  assert.equal(sh.length, 4 + 2 + 4 + 4 + 4);
+});
+
+test('布局：段重叠时后面的段裁掉重叠部分；默认分段折成 U 型', () => {
+  const l = normalizeLayout({ rowFrom: 1, rowTo: 10, segments: [{ from: 1, to: 6 }, { from: 5, to: 10 }] });
+  assert.deepEqual(l.segments.map((s) => [s.from, s.to]), [[1, 6], [7, 10]]);
+  const d = defaultSegments('rack', 1, 109);
+  assert.deepEqual(d.map((s) => [s.from, s.to, s.dir, s.start]), [[1, 55, 'down', 'right'], [56, 109, 'up', 'left']]);
+  const sp = normalizeLayout({ kind: 'spot', rowFrom: 1, rowTo: 25, shelves: 9 });
+  assert.equal(sp.shelves, 1);
+  assert.equal(sp.segments.length, 3);
+  assert.equal(computeShelves(sp, 'F').length, 25);
 });
 
 test('布局：规范化会夹住越界值', () => {
-  const l = normalizeLayout({ rowCount: 99, perRow: 0, levels: 'x' });
-  assert.equal(l.rowCount, 26);
-  assert.equal(l.perRow, 1);
+  const l = normalizeLayout({ rowFrom: 0, rowTo: 99999, shelves: 0, levels: 'x' });
+  assert.equal(l.rowFrom, 1);
+  assert.equal(l.rowTo, 300);
+  assert.equal(l.shelves, 1);
   assert.equal(l.levels, 4);
-  assert.equal(l.rows.length, 26);
 });
 
 // ---------- 货架状态 ----------
@@ -102,4 +127,14 @@ test('数量变化最大：按变化比例排，只列达到门槛的', () => {
   assert.equal(out[1].delta, -5);
   assert.equal(out[2].pct, 30);
   assert.deepEqual(bigChanges(rows, { since: 500, minPct: 1 }).map((r) => r.id), [3, 2, 4, 5, 1]);
+});
+
+test('布局：按段设架数（U 型两列架数不同），个别排再单独设', () => {
+  const l = normalizeLayout({ kind: 'rack', rowFrom: 1, rowTo: 6, shelves: 4, levels: 4,
+    segments: [{ from: 1, to: 3, shelves: 5 }, { from: 4, to: 6 }],
+    overrides: [{ row: 2, shelves: 5, levels: 4 }, { row: 6, shelves: 5, levels: 4 }] });
+  assert.deepEqual(l.segments.map((s) => [s.shelves, s.levels]), [[5, null], [null, null]]);
+  assert.deepEqual(l.overrides, [{ row: 6, shelves: 5, levels: 4 }]); // 第 2 排和所在段一样，去掉
+  const n = (row) => computeShelves(l, 'A').filter((s) => s.row === row).length;
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n), [5, 5, 5, 4, 4, 5]);
 });

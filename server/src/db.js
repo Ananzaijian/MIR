@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { normalizeLayout, computeShelves, parseLocation } from '../../shared/layout.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, '../..');
@@ -13,6 +14,9 @@ fs.mkdirSync(PHOTO_DIR, { recursive: true });
 export const db = new Database(path.join(DATA_DIR, 'mir.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// 巡检记录多了以后（几十万条），算“每种物料最新数量”要整表排序：默认 2 MB 缓存会溢出到磁盘，慢 3～4 倍
+db.pragma('cache_size = -65536'); // 64 MB
+db.pragma('temp_store = MEMORY');
 
 // ---------- 迁移 ----------
 const MIGRATIONS = [
@@ -119,7 +123,79 @@ const MIGRATIONS = [
   `,
   // 3：按“重交后的新记录”反查原记录要用到
   `CREATE INDEX idx_items_resubmit ON inspection_items(resubmit_item_id);`,
+  // 4：物料类别（两层：parent_id 为空的是大类，否则是小类）；物料挂小类；巡检员负责若干大类
+  `
+  CREATE TABLE categories (
+    id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES categories(id) ON DELETE CASCADE, name TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_categories_name ON categories(IFNULL(parent_id, 0), name);
+  ALTER TABLE materials ADD COLUMN category_id INTEGER REFERENCES categories(id);
+  CREATE INDEX idx_materials_category ON materials(category_id);
+  CREATE TABLE user_categories (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, category_id)
+  );
+  `,
+  // 5：库位编码改成现场的写法（A109-01-01、F32），旧布局作废：原库位写进备注，清空所有区域、货架和货架层
+  `
+  UPDATE materials SET remark = TRIM(remark || ' 原库位 ' || (SELECT code FROM shelf_levels WHERE id = materials.shelf_level_id))
+    WHERE shelf_level_id IS NOT NULL;
+  UPDATE materials SET shelf_level_id = NULL;
+  DELETE FROM shelf_levels;
+  DELETE FROM shelves;
+  DELETE FROM floors;
+  `,
+  // 6：货架区库位其实是“排-层-架”（A033-04-05 = 第 033 排、第 04 层、第 05 架），以前当成了“排-架-层”。
+  //    库位编码字符串和物料挂的库位都不变；只是把每个区域的“每排几个货架 / 每个货架几层”对调，按新规则重建货架，
+  //    再把每个货架层按编码挂到新货架上。
+  (db) => {
+    const floors = db.prepare('SELECT * FROM floors').all();
+    for (const f of floors) {
+      const old = normalizeLayout(JSON.parse(f.layout));
+      if (old.kind !== 'rack') continue;
+      const layout = normalizeLayout({
+        ...old,
+        shelves: old.levels,
+        levels: old.shelves,
+        overrides: old.overrides.map((o) => ({ row: o.row, shelves: o.levels, levels: o.shelves })),
+        segments: old.segments.map((sg) => ({ ...sg, shelves: sg.levels, levels: sg.shelves })),
+      });
+      db.prepare('UPDATE floors SET layout = ? WHERE id = ?').run(JSON.stringify(layout), f.id);
+      const oldShelves = db.prepare('SELECT id FROM shelves WHERE floor_id = ?').all(f.id).map((r) => r.id);
+      const ins = db.prepare('INSERT INTO shelves (floor_id, row, idx, code, gx, gy, facing) VALUES (?,?,?,?,?,?,?)');
+      const newId = new Map();
+      for (const sh of computeShelves(layout, f.name)) {
+        newId.set(`${sh.row}/${sh.shelf}`, Number(ins.run(f.id, String(sh.row).padStart(3, '0'), sh.shelf, sh.code, sh.gx, sh.gy, sh.facing).lastInsertRowid));
+      }
+      const move = db.prepare('UPDATE shelf_levels SET shelf_id = ?, level = ? WHERE id = ?');
+      const levels = db.prepare(`SELECT sl.id, sl.code FROM shelf_levels sl JOIN shelves s ON s.id = sl.shelf_id WHERE s.floor_id = ?`).all(f.id);
+      for (const lv of levels) {
+        const loc = parseLocation(lv.code);
+        const sid = loc && newId.get(`${loc.row}/${loc.shelf}`);
+        if (!sid) throw new Error(`迁移 6：库位 ${lv.code} 在新布局里找不到货架`);
+        move.run(sid, loc.level, lv.id);
+      }
+      const del = db.prepare('DELETE FROM shelves WHERE id = ?');
+      for (const id of oldShelves) del.run(id);
+    }
+  },
+  // 7：堆放位可以有中文名称（如 F38 叫“卸货平台”）。堆放区一个堆放位就是一个货架，名称存在货架上；货架区不用
+  (db) => {
+    if (!db.prepare('PRAGMA table_info(shelves)').all().some((c) => c.name === 'name')) db.exec(`ALTER TABLE shelves ADD COLUMN name TEXT NOT NULL DEFAULT ''`);
+  },
 ];
+
+// 这些迁移会大改数据（5：清空旧布局和库位；6：货架按“排-层-架”重建），库里已有内容时先整库备份一份到 data/ 下
+const BACKUP_BEFORE = new Set([5, 6]);
+function backupBefore(ver) {
+  if (!db.prepare('SELECT 1 FROM floors LIMIT 1').get()) return;
+  const d = new Date();
+  const stamp = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('');
+  const file = path.join(DATA_DIR, `mir-before-v${ver}-${stamp}.db`);
+  db.prepare('VACUUM INTO ?').run(file);
+  console.log(`[迁移 ${ver}] 会改动仓库布局和库位，已先备份到 ${file}`);
+}
 
 export function migrate() {
   const v = db.pragma('user_version', { simple: true });
@@ -127,8 +203,10 @@ export function migrate() {
   db.pragma('foreign_keys = OFF');
   try {
     for (let i = v; i < MIGRATIONS.length; i++) {
+      if (BACKUP_BEFORE.has(i + 1)) backupBefore(i + 1);
       db.transaction(() => {
-        db.exec(MIGRATIONS[i]);
+        if (typeof MIGRATIONS[i] === 'function') MIGRATIONS[i](db);
+        else db.exec(MIGRATIONS[i]);
         db.pragma(`user_version = ${i + 1}`);
       })();
     }

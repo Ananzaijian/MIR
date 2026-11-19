@@ -27,6 +27,7 @@ const NAV = [
   { to: '/admin/rejections', text: '驳回记录', icon: 'M4 12a8 8 0 1 0 2.300-5.600M4 5v4h4', badge: true },
   { group: '基础资料' },
   { to: '/admin/materials', text: '物料', icon: 'M4 5h16v5H4zM4 14h16v5H4z' },
+  { to: '/admin/categories', text: '物料类别', icon: 'M4 6h6v6H4zM14 7h6M14 11h4M4 16h6M4 20h6M14 17h6' },
   { to: '/admin/layout', text: '仓库布局', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z' },
   { to: '/admin/users', text: '人员', icon: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 20c1-4 4.5-5.5 8-5.5s7 1.500 8 5.5' },
   { group: '系统' },

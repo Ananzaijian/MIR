@@ -11,6 +11,7 @@ import Warehouse from './Warehouse.vue';
 import AutoPager from './AutoPager.vue';
 import { useLive } from './live.js';
 import Figure from '@/components/Figure.vue';
+import PlaceMaterial from '@/components/PlaceMaterial.vue';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -23,30 +24,16 @@ function exit() {
   router.push(session.user ? (session.user.role === 'admin' ? '/admin' : '/m') : '/login');
 }
 
-// 管理员（已登录）可以在货架抽屉里直接加物料
+// 管理员（已登录）可以在货架抽屉里把物料放到这个货架上（选已有物料，搜不到再新建）
 const isAdmin = computed(() => session.user?.role === 'admin');
-const adding = ref(null); // { code, name, spec, unit, location, remark }
-const addError = ref('');
-const addBusy = ref(false);
+const adding = ref(false);
 function startAdd() {
-  const levels = drawer.value.shelf.levels;
-  adding.value = { code: '', name: '', spec: '', unit: '', location: levels[0]?.code || '', remark: '' };
-  addError.value = '';
+  adding.value = true;
 }
-async function saveAdd() {
-  if (addBusy.value) return;
-  addBusy.value = true;
-  addError.value = '';
-  try {
-    await api.post('/api/admin/materials', adding.value);
-    toast(`已添加 ${adding.value.name}`);
-    adding.value = null;
-    await load();
-  } catch (e) {
-    addError.value = e.status === 401 || e.status === 403 ? '登录已失效，请重新登录管理员账号' : e.message;
-  } finally {
-    addBusy.value = false;
-  }
+async function placed(msg) {
+  toast(msg);
+  adding.value = false;
+  await load();
 }
 const data = ref(null);
 const error = ref('');
@@ -75,6 +62,7 @@ async function get(url) {
 async function load() {
   try {
     data.value = await get('/api/board/');
+    briefs.clear();
     refreshedAt.value = Date.now();
     error.value = '';
     if (drawer.value) openShelf(drawer.value.shelf, true);
@@ -87,10 +75,11 @@ async function load() {
   }
 }
 
+const REFRESH_MS = 5 * 60 * 1000;
 let t1, t2;
 onMounted(() => {
   load();
-  t1 = setInterval(load, 60000); // 每 60 秒自动刷新
+  t1 = setInterval(load, REFRESH_MS); // 物料多时一次数据有几 MB，刷得慢一点
   t2 = setInterval(() => (clock.value = Date.now()), 1000);
 });
 onUnmounted(() => {
@@ -116,10 +105,23 @@ const refreshText = computed(() => {
 });
 
 // ---- 悬停浮层 ----
+// 总览数据里只有每层的状态和种数，物料明细悬停时再取，按货架缓存到下次刷新
+const briefs = new Map(); // shelfId → ref(levels | null)
+function brief(shelf) {
+  if (!briefs.has(shelf.id)) {
+    const entry = ref(null);
+    briefs.set(shelf.id, entry);
+    get(`/api/board/shelf/${shelf.id}/brief`)
+      .then((r) => (entry.value = r.levels))
+      .catch(() => briefs.delete(shelf.id));
+  }
+  return briefs.get(shelf.id);
+}
+const tipMats = (level) => tip.value?.brief?.find((b) => b.level === level)?.materials || [];
 function onHover(shelf, ev) {
   const w = 300;
   const x = ev.clientX + 18 + w > window.innerWidth ? ev.clientX - w - 18 : ev.clientX + 18;
-  tip.value = { shelf, x, y: ev.clientY, floorName: floor.value?.name || data.value.floors.find((f) => f.shelves.includes(shelf))?.name };
+  tip.value = { shelf, brief: brief(shelf), x, y: ev.clientY, floorName: floor.value?.name || data.value.floors.find((f) => f.shelves.includes(shelf))?.name };
   nextTick(() => {
     const el = document.querySelector('.tip');
     if (el && tip.value) {
@@ -134,7 +136,7 @@ async function openShelf(shelf, silent = false) {
   tip.value = null;
   if (!silent) {
     drawer.value = { shelf, detail: null };
-    adding.value = null;
+    adding.value = false;
   }
   try {
     const detail = await get(`/api/board/shelf/${shelf.id}`);
@@ -146,10 +148,6 @@ async function openShelf(shelf, silent = false) {
     if (!silent && drawer.value) drawer.value.error = e.message;
   }
 }
-const statusOf = (id) => {
-  for (const l of drawer.value?.shelf.levels || []) for (const m of l.materials) if (m.id === id) return m.status;
-  return 'idle';
-};
 function spark(history) {
   if (history.length < 2) return null;
   const v = history.map((h) => h.qty);
@@ -229,7 +227,7 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
       <span class="grow"></span>
       <span class="date">{{ dateText }}</span>
       <span class="clock num">{{ clockText }}</span>
-      <span class="refresh num"><i class="live"></i>{{ refreshText }} 刷新 · 每 60 秒</span>
+      <span class="refresh num"><i class="live"></i>{{ refreshText }} 刷新 · 每 5 分钟</span>
       <button class="btn sm" @click="exit">退出</button>
     </header>
 
@@ -349,11 +347,12 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 
     <!-- 悬停浮层：按货架层列出物料 -->
     <div v-if="tip" class="tip" :style="{ left: tip.x + 'px', top: (tip.top ?? tip.y) + 'px' }">
-      <p class="tip-h"><i class="dot" :class="tip.shelf.status"></i><b>{{ tip.floorName }}-{{ tip.shelf.code }}</b><span class="muted">{{ STATUS_TEXT[tip.shelf.status] }}</span></p>
+      <p class="tip-h"><i class="dot" :class="tip.shelf.status"></i><b>{{ tip.shelf.code }}</b><span class="muted">{{ STATUS_TEXT[tip.shelf.status] }}</span></p>
       <div v-for="l in [...tip.shelf.levels].reverse()" :key="l.level" class="tip-lv">
         <p class="tip-lh">第 {{ l.level }} 层</p>
-        <p v-if="!l.materials.length" class="muted tip-none">空</p>
-        <div v-for="m in l.materials" :key="m.id" class="tip-m">
+        <p v-if="!l.count" class="muted tip-none">空</p>
+        <p v-else-if="!tip.brief" class="muted tip-none">{{ l.count }} 种物料，加载中…</p>
+        <div v-for="m in tipMats(l.level)" :key="m.id" class="tip-m">
           <i class="dot" :class="m.status"></i>
           <span class="grow ellipsis">{{ m.name }}</span>
           <b class="num">{{ fmtQty(m.qty) }}</b><span class="muted">{{ m.unit }}</span>
@@ -368,38 +367,21 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
       <aside v-if="drawer" class="drawer">
         <div class="drawer-head">
           <i class="dot" :class="drawer.shelf.status"></i>
-          <h3>{{ floor?.name }}-{{ drawer.shelf.code }} <span class="muted small" style="font-weight: 400">{{ STATUS_TEXT[drawer.shelf.status] }}</span></h3>
-          <button v-if="isAdmin && !adding" class="btn sm" @click="startAdd">＋ 加物料</button>
+          <h3>{{ drawer.shelf.code }} <span class="muted small" style="font-weight: 400">{{ STATUS_TEXT[drawer.shelf.status] }}</span></h3>
+          <button v-if="isAdmin && !adding" class="btn sm" @click="startAdd">＋ 放物料</button>
           <button class="x" aria-label="关闭" @click="drawer = null">×</button>
         </div>
         <div class="drawer-body">
-          <form v-if="adding" class="add" @submit.prevent="saveAdd">
-            <p class="add-t">在 {{ floor?.name }}-{{ drawer.shelf.code }} 上添加物料</p>
-            <div class="add-grid">
-              <div class="field"><label for="a-code">编码</label><input id="a-code" v-model="adding.code" class="input" placeholder="如 M-0321" required /></div>
-              <div class="field"><label for="a-name">名称</label><input id="a-name" v-model="adding.name" class="input" required /></div>
-              <div class="field"><label for="a-spec">规格型号</label><input id="a-spec" v-model="adding.spec" class="input" /></div>
-              <div class="field"><label for="a-unit">单位</label><input id="a-unit" v-model="adding.unit" class="input" placeholder="个 / 盒 / 卷…" /></div>
-              <div class="field">
-                <label for="a-loc">货架层</label>
-                <select id="a-loc" v-model="adding.location" class="select" required>
-                  <option v-for="l in drawer.shelf.levels" :key="l.code" :value="l.code">第 {{ l.level }} 层（{{ l.code }}）</option>
-                </select>
-              </div>
-              <div class="field"><label for="a-remark">备注</label><input id="a-remark" v-model="adding.remark" class="input" /></div>
-            </div>
-            <p v-if="addError" class="small" style="color: var(--red); margin-bottom: 8px" role="alert">{{ addError }}</p>
-            <div class="row" style="justify-content: flex-end">
-              <button type="button" class="btn sm" @click="adding = null">取消</button>
-              <button class="btn sm primary" :disabled="addBusy">{{ addBusy ? '保存中…' : '保存' }}</button>
-            </div>
-          </form>
+          <div v-if="adding" class="add">
+            <p class="add-t">放物料到 {{ drawer.shelf.code }}</p>
+            <PlaceMaterial :levels="drawer.shelf.levels.map((l) => ({ code: l.code, label: `第 ${l.level} 层（${l.code}）` }))" @done="placed" @cancel="adding = false" />
+          </div>
           <p v-if="drawer.error" style="color: var(--red)">{{ drawer.error }}</p>
           <p v-else-if="!drawer.detail" class="empty">加载中…</p>
           <p v-else-if="!drawer.detail.materials.length" class="empty">这个货架上还没有物料</p>
           <article v-for="m in drawer.detail?.materials || []" :key="m.id" class="dm">
             <div class="row" style="align-items: flex-start">
-              <i class="dot" :class="statusOf(m.id)" style="margin-top: 7px"></i>
+              <i class="dot" :class="m.status" style="margin-top: 7px"></i>
               <div class="grow">
                 <p class="dm-n">{{ m.name }}</p>
                 <p class="muted small">第 {{ m.level }} 层 · {{ m.spec }}</p>
@@ -733,18 +715,6 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
 }
 .add-t {
   font-weight: 600;
-  margin-bottom: 10px;
-}
-.add-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0 10px;
-}
-.add .input,
-.add .select {
-  background: #fff;
-}
-.add .field {
   margin-bottom: 10px;
 }
 .dm {

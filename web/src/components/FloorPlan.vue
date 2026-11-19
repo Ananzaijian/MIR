@@ -2,7 +2,7 @@
 // 楼层俯视图：按网格坐标画货架、通道和障碍物。看板和布局预览共用。
 import { computed, ref } from 'vue';
 import { usePanZoom } from '@/board/panzoom.js';
-import { layoutBounds } from '@shared/layout.js';
+import { layoutBounds, edgeRect } from '@shared/layout.js';
 
 const props = defineProps({
   shelves: { type: Array, required: true }, // [{ code, gx, gy, facing, status? }]
@@ -78,8 +78,8 @@ const dark = (s) => s.status === 'rejected' || s.status === 'done';
     >
       <rect :x="s.gx * C + 3" :y="s.gy * C + 3" :width="C - 6" :height="C - 6" rx="7" :fill="fill(s)" />
       <!-- 朝向：取货面画一条深色边 -->
-      <rect :x="s.gx * C + 9" :y="s.facing === 'N' ? s.gy * C + 3 : s.gy * C + C - 7" :width="C - 18" height="4" rx="2" fill="#171717" opacity=".22" />
-      <text v-if="showCode" :x="s.gx * C + C / 2" :y="s.gy * C + C / 2 + 4" text-anchor="middle" class="code" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.code }}</text>
+      <rect v-for="e in [edgeRect(s, C, 3, 9, 4)]" :key="'e'" :x="e.x" :y="e.y" :width="e.w" :height="e.h" rx="2" fill="#171717" opacity=".22" />
+      <text v-if="showCode" :x="s.gx * C + C / 2" :y="s.gy * C + C / 2 + 4" text-anchor="middle" class="code" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.label ?? s.code }}</text>
     </g>
     </g>
   </svg>

@@ -2,14 +2,15 @@
 import { db, audit, bad, dayStart, getSettings, HttpError } from './db.js';
 import { photoView, deletePhoto } from './photos.js';
 import { materialStatus, worstStatus } from '../../shared/rules.js';
+import { CATEGORY_COLS, CATEGORY_JOIN } from './categories.js';
 
 /** “有效记录”的条件：巡检未撤回，且该条没被驳回过（驳回待重交、已重交、已被覆盖的都作废） */
 export const VALID = `ins.status = 'submitted' AND it.status = 'normal'`;
 /** “待重交”的条件 */
 export const PENDING = `ins.status = 'submitted' AND it.status = 'rejected'`;
 
-export const MATERIAL_COLS = `m.id, m.code, m.name, m.spec, m.unit, m.remark, m.shelf_level_id AS levelId, sl.code AS location`;
-export const MATERIAL_FROM = `materials m LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id`;
+export const MATERIAL_COLS = `m.id, m.code, m.name, m.spec, m.unit, m.remark, m.shelf_level_id AS levelId, sl.code AS location, lsh.name AS locationName, ${CATEGORY_COLS}`;
+export const MATERIAL_FROM = `materials m LEFT JOIN shelf_levels sl ON sl.id = m.shelf_level_id LEFT JOIN shelves lsh ON lsh.id = sl.shelf_id ${CATEGORY_JOIN}`;
 
 /** 该物料上一次有效登记的数量 */
 export function prevQty(materialId, excludeInspectionId = 0) {
@@ -348,13 +349,21 @@ export function currentRows({ rejectedOf, ids } = {}) {
                 ROW_NUMBER() OVER (PARTITION BY it.material_id ORDER BY ins.submitted_at DESC, it.id DESC) AS rn
          FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id JOIN users u ON u.id = ins.user_id
          WHERE ${VALID} ${ids ? `AND it.material_id ${only}` : ''}
+       ),
+       -- 每种物料一行：最新一次和上一次。v 只被引用一次、先分组，SQLite 会物化并自动建索引；
+       -- 以前对 v 连接两次（rn = 1、rn = 2），记录多了以后是“物料数 × 记录数”，几十万条记录时要几分钟
+       last AS (
+         SELECT material_id,
+                MAX(CASE WHEN rn = 1 THEN qty END) AS qty, MAX(CASE WHEN rn = 1 THEN submitted_at END) AS submitted_at,
+                MAX(CASE WHEN rn = 1 THEN user_name END) AS user_name, MAX(CASE WHEN rn = 1 THEN user_id END) AS user_id,
+                MAX(CASE WHEN rn = 2 THEN qty END) AS prev_qty
+         FROM v WHERE rn <= 2 GROUP BY material_id
        )
-       SELECT ${MATERIAL_COLS}, a.qty AS qty, a.submitted_at AS lastAt, a.user_name AS lastUser, a.user_id AS lastUserId, b.qty AS prevQty,
+       SELECT ${MATERIAL_COLS}, a.qty AS qty, a.submitted_at AS lastAt, a.user_name AS lastUser, a.user_id AS lastUserId, a.prev_qty AS prevQty,
               (SELECT COUNT(*) FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
                WHERE it.material_id = m.id AND ${PENDING} ${rejectedOf ? 'AND ins.user_id = ?' : ''}) AS rejected
        FROM ${MATERIAL_FROM}
-       LEFT JOIN v a ON a.material_id = m.id AND a.rn = 1
-       LEFT JOIN v b ON b.material_id = m.id AND b.rn = 2
+       LEFT JOIN last a ON a.material_id = m.id
        WHERE m.deleted = 0 ${ids ? `AND m.id ${only}` : ''} ORDER BY sl.code IS NULL, sl.code, m.code`,
     )
     .all(...(rejectedOf ? [rejectedOf] : []))
@@ -364,7 +373,7 @@ export function currentRows({ rejectedOf, ids } = {}) {
 /**
  * 手机端按库位浏览用的状态：今天全队有人巡检过算已巡检；红色只算本人的待重交。
  * 返回 { byMaterial: Map(id → {status,lastAt,lastUser,…}), byLevel: Map(levelId → status) }
- * ids：只算这些物料（这时 byLevel 不完整，别用）。
+ * ids：只算这些物料（这时 byLevel 只对这些物料所在、且物料全在 ids 里的货架层准确）。
  */
 export function locationStatus(userId, now = Date.now(), ids) {
   const days = getSettings().overdue_days;

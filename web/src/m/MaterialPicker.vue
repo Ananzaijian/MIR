@@ -2,8 +2,11 @@
 // 选物料：搜索，或按 楼层 → 货架 → 层 逐级进入。货架、货架层带状态色块，物料行带色点和最近巡检人。
 import { ref, watch, onMounted, computed } from 'vue';
 import { NavBar, Search, Tabs, Tab } from 'vant';
-import { api, fmtClock, fmtAgo, STATUS_TEXT } from '@/api';
+import { api, fmtClock, fmtAgo, STATUS_TEXT, locText } from '@/api';
+import { useLatest } from '@/latest';
 import { reportLevel } from './presence.js';
+import { cats, loadCats, bigNames } from './categories.js';
+import MyCategories from './MyCategories.vue';
 
 const props = defineProps({ taken: { type: Array, default: () => [] } }); // 草稿里已登记的物料 id
 const emit = defineEmits(['pick', 'cancel']);
@@ -12,50 +15,72 @@ const tab = ref(Number(sessionStorage.getItem('mir_pick_tab') || 0));
 watch(tab, (v) => sessionStorage.setItem('mir_pick_tab', v));
 
 // ---- 搜索 ----
+// 范围：我负责的大类（默认）/ 全部；还可以按大类、小类筛选。只选类别不输关键字也能列出来。
 const q = ref('');
 const results = ref([]);
 const searching = ref(false);
-let timer;
-watch(q, (v) => {
-  clearTimeout(timer);
-  if (!v.trim()) {
-    results.value = [];
-    return;
-  }
-  timer = setTimeout(async () => {
+const more = ref(false); // 还有下一页
+const scope = ref(sessionStorage.getItem('mir_pick_scope') || 'mine');
+watch(scope, (v) => sessionStorage.setItem('mir_pick_scope', v));
+const bigId = ref('');
+const smallId = ref('');
+watch(bigId, () => (smallId.value = ''));
+const showCats = ref(false);
+onMounted(() => loadCats().catch(() => {}));
+const bigOptions = computed(() => (scope.value === 'mine' && cats.mine.length ? cats.tree.filter((b) => cats.mine.includes(b.id)) : cats.tree));
+const smallOptions = computed(() => cats.tree.find((b) => b.id === Number(bigId.value))?.children || []);
+watch(bigOptions, (list) => {
+  if (bigId.value && !list.some((b) => b.id === Number(bigId.value))) bigId.value = '';
+});
+const hasQuery = computed(() => !!q.value.trim() || !!bigId.value);
+const params = () => ({ q: q.value.trim(), categoryId: smallId.value || bigId.value, mine: scope.value === 'mine' ? 1 : '' });
+
+const latest = useLatest(250);
+function search(append = false) {
+  return latest.now(async (current) => {
     searching.value = true;
     try {
-      const kw = v;
-      const r = await api.get('/api/materials', { q: kw });
-      if (kw === q.value) results.value = r;
+      const r = await api.get('/api/materials', { ...params(), offset: append ? results.value.length : 0 });
+      if (!current()) return;
+      results.value = append ? [...results.value, ...r] : r;
+      more.value = r.length === 60;
     } catch {
-      results.value = [];
+      if (current() && !append) results.value = [];
     } finally {
-      searching.value = false;
+      if (current()) searching.value = false;
     }
-  }, 250);
+  });
+}
+watch([q, scope, bigId, smallId, () => cats.mine], () => {
+  if (!hasQuery.value) {
+    latest.cancel();
+    results.value = [];
+    more.value = false;
+    searching.value = false;
+    return;
+  }
+  latest.later(() => search());
 });
 
-// ---- 逐级 ----
+// ---- 逐级：区域 → 排 → 货架 × 层 → 物料 ----
 const tree = ref([]);
 const floor = ref(null);
-const shelf = ref(null);
+const row = ref(null); // 排的明细 { floorId, label, kind, shelves: [{ shelf, code, levels: [...] }] }
 const level = ref(null);
 const levelItems = ref(null);
 const error = ref('');
+const jump = ref('');
 
-// 记住上次选到的货架层，登记完一条回来接着选
+// 记住上次选到的位置，登记完一条回来接着选
 const saved = JSON.parse(sessionStorage.getItem('mir_pick_pos') || 'null');
 
 onMounted(async () => {
   try {
     tree.value = await api.get('/api/tree');
     floor.value = tree.value.find((f) => f.id === saved?.floor) || tree.value[0] || null;
-    const sh = floor.value?.shelves.find((s) => s.id === saved?.shelf);
-    if (sh) {
-      shelf.value = sh;
-      const lv = sh.levels.find((l) => l.id === saved?.level);
-      if (lv) openLevel(lv, true);
+    if (floor.value && saved?.row != null) {
+      const r = floor.value.rows.find((x) => x.row === saved.row);
+      if (r) await openRow(r, saved.level);
     }
   } catch (e) {
     error.value = e.message;
@@ -63,18 +88,28 @@ onMounted(async () => {
 });
 
 function remember() {
-  sessionStorage.setItem('mir_pick_pos', JSON.stringify({ floor: floor.value?.id, shelf: shelf.value?.id, level: level.value?.id }));
+  sessionStorage.setItem('mir_pick_pos', JSON.stringify({ floor: floor.value?.id, row: row.value?.row, level: level.value?.id }));
 }
 function pickFloor(f) {
   floor.value = f;
-  shelf.value = null;
+  row.value = null;
   level.value = null;
+  jump.value = '';
   remember();
 }
-function pickShelf(s) {
-  shelf.value = s;
+const single = computed(() => row.value?.shelves?.length === 1 && row.value.shelves[0].levels.length === 1);
+async function openRow(r, restoreLevel) {
   level.value = null;
+  row.value = { row: r.row, label: r.label, kind: floor.value.kind, shelves: null };
   remember();
+  try {
+    row.value = await api.get('/api/tree/row', { floorId: floor.value.id, row: r.row });
+    // 堆放区一个堆放位只有一层：直接进去
+    const lv = restoreLevel ? row.value.shelves.flatMap((s) => s.levels).find((l) => l.id === restoreLevel) : single.value ? row.value.shelves[0].levels[0] : null;
+    if (lv) openLevel(lv, !!restoreLevel);
+  } catch (e) {
+    error.value = e.message;
+  }
 }
 async function openLevel(l, restoring = false) {
   level.value = l;
@@ -88,20 +123,26 @@ async function openLevel(l, restoring = false) {
   }
 }
 function up() {
-  if (level.value) level.value = null;
-  else shelf.value = null;
+  if (level.value && !single.value) level.value = null;
+  else {
+    level.value = null;
+    row.value = null;
+  }
   remember();
 }
-
-const rows = computed(() => {
-  const by = new Map();
-  for (const s of floor.value?.shelves || []) {
-    const k = s.code[0];
-    if (!by.has(k)) by.set(k, []);
-    by.get(k).push(s);
-  }
-  return [...by.entries()];
+// 排号筛选：输入 109 或 A109 都行
+const jumpKey = () => jump.value.trim().toUpperCase().replace(/^[A-Z]/, '');
+const shownRows = computed(() => {
+  const k = jumpKey();
+  return (floor.value?.rows || []).filter((r) => !k || r.label.slice(1).includes(k) || String(r.row) === k || (r.name || '').includes(k));
 });
+function onJump() {
+  const k = jumpKey();
+  const hit = shownRows.value.find((r) => r.row === Number(k)) || (shownRows.value.length === 1 ? shownRows.value[0] : null);
+  if (hit) openRow(hit);
+}
+const maxLv = computed(() => Math.max(0, ...(row.value?.shelves || []).map((s) => s.levels.length)));
+const cellAt = (s, i) => s.levels[maxLv.value - i];
 
 const isTaken = (m) => props.taken.includes(m.id);
 const LEGEND = [
@@ -137,30 +178,40 @@ function lastText(m) {
         <span v-for="[k, t] in LEGEND" :key="k"><i class="dot" :class="k"></i>{{ t }}</span>
       </p>
 
-      <template v-if="floor && !shelf">
-        <p v-if="!floor.shelves.length" class="empty">这一层还没有货架</p>
-        <div v-for="[letter, list] in rows" :key="letter" class="shelf-row">
-          <p class="m-section">{{ letter }} 排</p>
-          <div class="shelves">
-            <button v-for="s in list" :key="s.id" class="shelf" :class="{ none: !s.count }" :aria-label="`${s.code}，${STATUS_TEXT[s.status]}`" @click="pickShelf(s)">
-              <i class="st-block" :class="s.status"></i>
-              <b>{{ s.code }}</b>
-              <span class="num">{{ s.count }} 种</span>
-            </button>
-          </div>
+      <template v-if="floor && !row">
+        <form class="jump" @submit.prevent="onJump">
+          <input v-model="jump" class="jump-in num" inputmode="numeric" :placeholder="floor.kind === 'spot' ? '输入编号，如 32' : '输入排号，如 109'" />
+        </form>
+        <p v-if="!floor.rows.length" class="empty">这个区域还没有{{ floor.kind === 'spot' ? '堆放位' : '货架' }}</p>
+        <div class="rows">
+          <button v-for="r in shownRows" :key="r.row" class="rowb" :class="{ none: !r.count }" :aria-label="r.label + '，' + STATUS_TEXT[r.status]" @click="openRow(r)">
+            <i class="st-block" :class="r.status"></i>
+            <b class="num">{{ r.label }}</b>
+            <span v-if="r.name" class="rname">{{ r.name }}</span>
+            <span class="num">{{ r.count }} 种</span>
+          </button>
         </div>
       </template>
 
-      <template v-else-if="shelf && !level">
-        <button class="crumb" @click="up">‹ {{ floor.name }} · {{ shelf.code }}</button>
-        <button v-for="l in [...shelf.levels].reverse()" :key="l.id" class="m-card tap lv" @click="openLevel(l)">
-          <span class="lv-n num st-block" :class="l.status">{{ l.level }}</span>
-          <div class="grow">
-            <p class="lv-t">第 {{ l.level }} 层</p>
-            <p class="muted small">{{ l.code }} · {{ l.count ? STATUS_TEXT[l.status] : '未放物料' }}</p>
+      <template v-else-if="row && !level">
+        <button class="crumb" @click="up">‹ {{ row.label }}{{ row.kind === 'spot' ? '' : ' 排' }}</button>
+        <p v-if="!row.shelves" class="empty">加载中…</p>
+        <template v-else>
+          <div class="grid" :style="{ gridTemplateColumns: '34px repeat(' + row.shelves.length + ', 1fr)' }">
+            <span></span>
+            <span v-for="s in row.shelves" :key="s.id" class="gh num">{{ String(s.shelf).padStart(2, '0') }}</span>
+            <template v-for="i in maxLv" :key="i">
+              <span class="gh num">{{ maxLv - i + 1 }}层</span>
+              <template v-for="s in row.shelves" :key="s.id + '-' + i">
+                <button v-if="cellAt(s, i)" class="cell num st-block" :class="[cellAt(s, i).status, { none: !cellAt(s, i).count }]" :aria-label="cellAt(s, i).code + '，' + cellAt(s, i).count + ' 种物料'" @click="openLevel(cellAt(s, i))">
+                  {{ cellAt(s, i).count || '' }}
+                </button>
+                <span v-else></span>
+              </template>
+            </template>
           </div>
-          <span class="muted small">{{ l.count ? `${l.count} 种物料` : '空' }} ›</span>
-        </button>
+          <p class="muted small" style="margin-top: 10px">一列是一个货架，一行是一层（上面是高层）；格子里的数字是物料种数。</p>
+        </template>
       </template>
 
       <template v-else-if="level">
@@ -181,28 +232,83 @@ function lastText(m) {
 
     <!-- 搜索 -->
     <div v-else>
-      <Search v-model="q" placeholder="物料名称、编码、规格或库位" shape="round" autofocus />
+      <Search v-model="q" placeholder="名称、编码、规格、类别或库位" shape="round" autofocus />
+      <div class="m-pad filt">
+        <div class="seg">
+          <button :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我负责的</button>
+          <button :class="{ on: scope === 'all' }" @click="scope = 'all'">全部</button>
+        </div>
+        <select v-model="bigId" class="sel" aria-label="大类">
+          <option value="">所有大类</option>
+          <option v-for="b in bigOptions" :key="b.id" :value="b.id">{{ b.name }}</option>
+        </select>
+        <select v-if="bigId" v-model="smallId" class="sel" aria-label="小类">
+          <option value="">所有小类</option>
+          <option v-for="c in smallOptions" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+      </div>
+      <p v-if="scope === 'mine'" class="m-pad scope-tip muted small">
+        <template v-if="cats.mine.length">只看：{{ bigNames(cats.mine).join('、') }}</template>
+        <template v-else>还没设负责的大类，现在显示全部</template>
+        <button class="link" @click="showCats = true">修改</button>
+      </p>
+      <MyCategories v-model:show="showCats" />
       <div class="m-pad">
-        <p v-if="!q.trim()" class="empty">输入几个字试试，比如“螺栓”或“A03”</p>
-        <p v-else-if="!results.length && !searching" class="empty">没找到“{{ q }}”</p>
+        <p v-if="!hasQuery" class="empty">输入几个字试试，比如“螺栓”“断路器”或“A03”；也可以只选一个类别</p>
+        <p v-else-if="!results.length && !searching" class="empty">没找到{{ q.trim() ? `“${q.trim()}”` : '' }}{{ scope === 'mine' && cats.mine.length ? '，可以切到“全部”再找找' : '' }}</p>
         <button v-for="m in results" :key="m.id" class="m-card tap mat" :disabled="isTaken(m)" @click="emit('pick', m)">
           <i class="dot big" :class="isTaken(m) ? 'draft' : m.status"></i>
           <div class="grow">
             <p class="mat-n">{{ m.name }}</p>
             <p class="ink2 small ellipsis">{{ [m.spec, m.code].filter(Boolean).join(' · ') }}</p>
+            <p v-if="m.category" class="muted small ellipsis">{{ m.category }}</p>
             <p class="last small" :class="m.status">{{ lastText(m) }}</p>
           </div>
           <span v-if="isTaken(m)" class="tag blue">✓ 本次已登记</span>
-          <span v-else class="tag warm">{{ m.location || '未分配' }}</span>
+          <span v-else class="tag warm">{{ locText(m.location, m.locationName) || '未分配' }}</span>
         </button>
+        <button v-if="more" class="m-btn block-more" :disabled="searching" @click="search(true)">{{ searching ? '加载中…' : '加载更多' }}</button>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.filt {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sel {
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--line);
+  padding: 0 8px;
+  font-size: 14px;
+  max-width: 40%;
+}
+.scope-tip {
+  margin-top: 8px;
+}
+.link {
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-size: inherit;
+  padding: 0 4px;
+}
+.block-more {
+  width: 100%;
+  margin-top: 4px;
+}
+.floors {
+  flex-wrap: wrap;
+}
 .floors button {
-  min-width: 64px;
+  min-width: 48px;
   height: 34px;
   font-size: 15px;
 }
@@ -219,45 +325,91 @@ function lastText(m) {
   align-items: center;
   gap: 4px;
 }
-.shelves {
+.jump {
+  margin: 12px 0 10px;
+}
+.jump-in {
+  width: 100%;
+  height: 40px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--line);
+  padding: 0 14px;
+  font-size: 16px;
+}
+.rows {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
-.shelf {
+.rowb {
   position: relative;
   overflow: hidden;
   border: 0;
   border-radius: 12px;
   background: var(--panel);
   box-shadow: 0 0 0 1px var(--line);
-  padding: 15px 4px 9px;
+  padding: 14px 2px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 1px;
 }
-/* 货架的状态色块：顶上一条 */
-.shelf .st-block {
+.rowb .rname {
+  max-width: 100%;
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--ink2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rowb .st-block {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
   height: 7px;
 }
-.shelf b {
-  font-size: 16px;
+.rowb b {
+  font-size: 15px;
 }
-.shelf span {
+.rowb span {
   font-size: 11.5px;
   color: var(--ink3);
 }
-.shelf.none {
+.rowb.none {
   background: transparent;
   color: var(--ink3);
 }
-.shelf:active {
+.rowb:active {
   background: var(--fill2);
+}
+.grid {
+  display: grid;
+  gap: 6px;
+  align-items: center;
+}
+.gh {
+  font-size: 12px;
+  color: var(--ink3);
+  text-align: center;
+}
+.cell {
+  height: 46px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #3d3d3b;
+}
+.cell.none {
+  opacity: 0.45;
+}
+.cell.done,
+.cell.rejected {
+  color: #fff;
 }
 .crumb {
   display: block;

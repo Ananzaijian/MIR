@@ -6,7 +6,7 @@
 // 性能：转场期间不走 Vue 的响应式，用 rAF 直接改 SVG 属性；货架只画三个面（不画分层色带），
 // 约 121 个货架 → 不到 400 个多边形。落地后再换回带细节的静态画面。
 import { computed, ref, shallowRef, watch, nextTick, onMounted, onUnmounted } from 'vue';
-import { layoutBounds } from '@shared/layout.js';
+import { layoutBounds, edgeRect } from '@shared/layout.js';
 import { RING } from '@shared/walk.js';
 import { usePanZoom } from './panzoom.js';
 import { onTick, wake } from './ticker.js';
@@ -557,8 +557,8 @@ defineExpose({ zoomBy: pz.zoomBy, reset: pz.reset, k: pz.k });
             @keydown.enter="emit('pick', s)"
           >
             <rect :x="(s.gx + IN) * S" :y="(s.gy + IN) * S" :width="(1 - 2 * IN) * S" :height="(1 - 2 * IN) * S" rx="5" :fill="FLAT[s.status] || FLAT.idle" />
-            <rect class="fade-in" :x="(s.gx + 0.22) * S" :y="s.facing === 'N' ? (s.gy + IN) * S : (s.gy + 1 - IN) * S - 3.2" :width="0.56 * S" height="3.2" rx="1.6" fill="#171717" opacity=".22" />
-            <text v-if="showCode" class="code fade-in" :x="(s.gx + 0.5) * S" :y="(s.gy + 0.5) * S + 3.5" text-anchor="middle" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.code }}</text>
+            <rect v-for="e in [edgeRect(s, S, IN * S, 0.22 * S, 3.2)]" :key="'e'" class="fade-in" :x="e.x" :y="e.y" :width="e.w" :height="e.h" rx="1.6" fill="#171717" opacity=".22" />
+            <text v-if="showCode" class="code fade-in" :x="(s.gx + 0.5) * S" :y="(s.gy + 0.5) * S + 3.5" text-anchor="middle" :fill="dark(s) ? '#fff' : '#3d3d3b'">{{ s.short ?? s.code }}</text>
           </g>
         </g>
       </g>

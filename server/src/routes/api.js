@@ -1,9 +1,10 @@
 // 登录，以及巡检员使用的接口。
 import crypto from 'node:crypto';
-import { db, verifyPassword, bad, HttpError } from '../db.js';
+import { db, verifyPassword, bad, HttpError, audit } from '../db.js';
 import { processPhoto, deletePhoto } from '../photos.js';
 import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
-import { locationTree } from '../warehouse.js';
+import { locationTree, rowDetail, suggestLocations } from '../warehouse.js';
+import { categoryTree, userBigIds, setUserBigIds } from '../categories.js';
 import { beat, leave, arrive, shelfOfLevel, shelfOfMaterial } from '../presence.js';
 
 export function userFromRequest(req) {
@@ -52,6 +53,15 @@ export default async function api(app) {
 
     r.get('/me', async (req) => req.user);
 
+    // 物料类别（大类 → 小类），以及我负责的大类（巡检员自己可以改）
+    r.get('/categories', async () => categoryTree().map(({ users, ...b }) => b));
+    r.get('/my/categories', async (req) => userBigIds(req.user.id));
+    r.put('/my/categories', async (req) => {
+      const ids = setUserBigIds(req.user.id, req.body?.bigIds);
+      audit(req.user.id, 'update', 'user', req.user.id, { bigIds: ids });
+      return ids;
+    });
+
     // 在线状态：手机巡检页在前台时每 30 秒一次心跳，超过 2 分钟没有就算下线（锁屏一会儿不算）
     r.post('/presence/beat', async (req) => {
       beat(req.user);
@@ -69,12 +79,15 @@ export default async function api(app) {
       return { ok: true };
     });
 
-    // 楼层 → 货架 → 层，货架和货架层带状态（红色只算本人的待重交）
+    // 按库位找：区域 → 排（带状态），再取某一排的 货架 × 层（红色只算本人的待重交）
     r.get('/tree', async (req) => locationTree(locationStatus(req.user.id).byLevel));
+    r.get('/locations', async (req) => suggestLocations(req.query.q));
+    r.get('/tree/row', async (req) => rowDetail(Number(req.query.floorId), Number(req.query.row), (ids) => locationStatus(req.user.id, Date.now(), ids).byLevel));
 
     // 物料搜索 / 按货架层列出；附带状态、最近巡检人和时间（不给上次数量）
+    // 搜索时可以按类别筛：categoryId = 大类或小类；mine=1 只看我负责的大类（没设负责大类时不限）
     r.get('/materials', async (req) => {
-      const { q = '', levelId } = req.query;
+      const { q = '', levelId, categoryId, mine } = req.query;
       const where = ['m.deleted = 0'];
       const args = [];
       if (levelId) {
@@ -83,12 +96,21 @@ export default async function api(app) {
       }
       const kw = String(q).trim();
       if (kw) {
-        where.push(`(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ?)`);
+        where.push(`(m.code LIKE ? OR m.name LIKE ? OR m.spec LIKE ? OR sl.code LIKE ? OR lsh.name LIKE ? OR c.name LIKE ? OR cb.name LIKE ?)`);
         const like = `%${kw.replace(/[%_]/g, '')}%`;
-        args.push(like, like, like, like);
+        args.push(like, like, like, like, like, like, like);
       }
-      if (!levelId && !kw) return [];
-      const rows = db.prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code, m.code LIMIT 60`).all(...args);
+      if (Number(categoryId)) {
+        where.push('(c.id = ? OR c.parent_id = ?)');
+        args.push(Number(categoryId), Number(categoryId));
+      }
+      if (!levelId && mine === '1') {
+        const bigs = userBigIds(req.user.id);
+        if (bigs.length) where.push(`c.parent_id IN (${bigs.join(',')})`);
+      }
+      if (!levelId && !kw && !Number(categoryId)) return [];
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const rows = db.prepare(`SELECT ${MATERIAL_COLS} FROM ${MATERIAL_FROM} WHERE ${where.join(' AND ')} ORDER BY sl.code IS NULL, sl.code, m.code LIMIT 60 OFFSET ?`).all(...args, offset);
       const st = locationStatus(req.user.id, Date.now(), rows.map((m) => m.id)).byMaterial;
       return rows.map((m) => {
         const s = st.get(m.id) || {};

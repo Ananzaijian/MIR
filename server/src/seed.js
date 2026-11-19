@@ -1,4 +1,4 @@
-// 种子数据：两层示例仓库、约 320 种物料、10 个巡检员、近 30 天的模拟巡检（含几条被驳回的样本）。
+// 种子数据：三个区域的示例仓库（A、B 货架区，F 堆放区）、约 320 种物料（带类别）、10 个巡检员、近 30 天的模拟巡检（含几条被驳回的样本）。
 // 用法：npm run seed            数据库为空时写入
 //       npm run seed -- --reset 清空 data/ 后重新写入
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ if (process.argv.includes('--reset')) {
 
 const { db, migrate, hashPassword, dayStart } = await import('./db.js');
 const { saveFloor } = await import('./warehouse.js');
+const { categoryFromText, setUserBigIds } = await import('./categories.js');
 const { processPhoto } = await import('./photos.js');
 const { submitInspection, rejectItems, resubmitItem, VALID } = await import('./service.js');
 
@@ -37,24 +38,21 @@ const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 
 // ---------- 仓库布局 ----------
-saveFloor(0, '1F', {
-  rowCount: 4, perRow: 8, levels: 4, colGaps: [4],
-  rows: [{ facing: 'S', gapBefore: 1 }, { facing: 'N', gapBefore: 1 }, { facing: 'S', gapBefore: 0 }, { facing: 'N', gapBefore: 1 }],
+// A 区：16 排折成 U 型；B 区：8 排一列；F 区：20 个堆放位
+saveFloor(0, 'A', {
+  kind: 'rack', rowFrom: 1, rowTo: 16, shelves: 4, levels: 4,
+  overrides: [{ row: 16, shelves: 3, levels: 4 }],
+  segments: [
+    { from: 1, to: 8, dir: 'down', start: 'right', rowGap: 'pair' },
+    { from: 9, to: 16, dir: 'up', start: 'left', rowGap: 'pair', gapBefore: 2 },
+  ],
   obstacles: [
-    { type: 'door', x: 3, y: 7, w: 3, h: 1, label: '大门' },
-    { type: 'pillar', x: 4, y: 2, w: 1, h: 1, label: '柱' },
-    { type: 'pillar', x: 4, y: 5, w: 1, h: 1, label: '柱' },
-    { type: 'aisle', x: 0, y: 0, w: 9, h: 1, label: '主通道' },
+    { type: 'entrance', x: 4, y: 0, w: 2, h: 1, label: '入口' },
+    { type: 'pillar', x: 4, y: 6, w: 1, h: 1, label: '柱' },
   ],
 });
-saveFloor(0, '2F', {
-  rowCount: 3, perRow: 6, levels: 3, colGaps: [],
-  rows: [{ facing: 'S', gapBefore: 1, offset: 1 }, { facing: 'N', gapBefore: 1, offset: 1 }, { facing: 'S', gapBefore: 1, offset: 0, count: 7 }],
-  obstacles: [
-    { type: 'door', x: 7, y: 2, w: 1, h: 2, label: '楼梯' },
-    { type: 'pillar', x: 0, y: 1, w: 1, h: 1, label: '柱' },
-  ],
-});
+saveFloor(0, 'B', { kind: 'rack', rowFrom: 1, rowTo: 8, shelves: 5, levels: 3, obstacles: [{ type: 'door', x: 0, y: 12, w: 2, h: 1, label: '门' }] });
+saveFloor(0, 'F', { kind: 'spot', rowFrom: 1, rowTo: 20 });
 
 // ---------- 账号 ----------
 const NAMES = ['张伟', '王芳', '李强', '刘洋', '陈静', '杨帆', '赵磊', '黄丽', '周涛', '吴敏'];
@@ -67,6 +65,15 @@ const users = NAMES.map((name, i) => {
 });
 
 // ---------- 物料 ----------
+// 名称 → 类别（大类_小类）
+const CATEGORY = {
+  六角螺栓: '紧固件_螺栓', 六角螺母: '紧固件_螺母', 平垫圈: '紧固件_垫圈', 深沟球轴承: '轴承类_深沟球轴承',
+  'O 型密封圈': '密封件_O 型圈', 骨架油封: '密封件_油封', 铜芯电缆: '电料类_电缆', 断路器: '电料类_断路器',
+  交流接触器: '电料类_接触器', 接近开关: '电料类_传感器', 光电传感器: '电料类_传感器', 液压油: '化工类_油品',
+  润滑脂: '化工类_油品', 劳保手套: '劳保类_手套', 防尘口罩: '劳保类_口罩', 电工胶带: '电料类_辅材',
+  扎带: '电料类_辅材', 'V 带': '三角带_三角带', 气管接头: '液压件_气动件', 电磁阀: '液压件_气动件',
+  切割片: '工具类_耗材', 焊条: '工具类_焊材', 麻花钻头: '工具类_耗材', 内六角扳手: '工具类_手动工具', 安全帽: '劳保类_安全帽',
+};
 const CATS = [
   ['六角螺栓', ['M6×20', 'M8×30', 'M10×40', 'M12×50', 'M16×60'], '盒'],
   ['六角螺母', ['M6', 'M8', 'M10', 'M12', 'M16'], '盒'],
@@ -96,7 +103,7 @@ const CATS = [
 ];
 const BRANDS = ['', '', '甲供', '国标', '进口', '加厚'];
 const levelIds = db.prepare(`SELECT sl.id, sl.code FROM shelf_levels sl ORDER BY sl.code`).all();
-const insMat = db.prepare('INSERT INTO materials (code, name, spec, unit, shelf_level_id, remark, created_at) VALUES (?,?,?,?,?,?,?)');
+const insMat = db.prepare('INSERT INTO materials (code, name, spec, unit, shelf_level_id, category_id, remark, created_at) VALUES (?,?,?,?,?,?,?,?)');
 const materials = [];
 {
   const specs = [];
@@ -112,9 +119,18 @@ const materials = [];
     if (rnd() < 0.06) li++;
     const lv = levelIds[li % levelIds.length];
     if (rnd() < 0.55) li++;
-    const id = Number(insMat.run(code, name, variant ? `${sp} ${variant}` : sp, unit, lv.id, '', Date.now()).lastInsertRowid);
+    const id = Number(insMat.run(code, name, variant ? `${sp} ${variant}` : sp, unit, lv.id, categoryFromText(CATEGORY[name]), '', Date.now()).lastInsertRowid);
     materials.push({ id, code, name, location: lv.code, qty: ri(4, 240) });
   }
+}
+
+// 巡检员负责的大类：每人 1～2 个，有两个人不设（不限）
+{
+  const bigs = db.prepare('SELECT id FROM categories WHERE parent_id IS NULL ORDER BY id').all().map((r) => r.id);
+  users.forEach((u, i) => {
+    if (i >= 8) return;
+    setUserBigIds(u.id, [bigs[i % bigs.length], ...(i % 2 ? [bigs[(i + 3) % bigs.length]] : [])]);
+  });
 }
 
 // ---------- 模拟照片 ----------
@@ -146,7 +162,7 @@ async function fakePhoto() {
 const DAYS = 30;
 const realNow = Date.now();
 const today = dayStart(realNow);
-const stale = new Set(materials.filter((m) => m.location.startsWith('2F-C')).map((m) => m.id)); // 这一排近 10 天没人巡检 → 橙色
+const stale = new Set(materials.filter((m) => m.location.startsWith('B00')).map((m) => m.id)); // 这一排近 10 天没人巡检 → 橙色
 let cursor = 0;
 let photoCount = 0;
 let inspCount = 0;
