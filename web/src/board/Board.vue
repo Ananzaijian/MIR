@@ -182,10 +182,18 @@ function lastText(at) {
   const ago = fmtAgo(at);
   return ago.includes(':') ? ago : `${fmtTime(at)}（${ago}）`;
 }
-// 超期的大类：最多写 2 个，按天数从多到少
+// 超期的类别：最多写 2 个，按天数从多到少
 function overdueText(list) {
   const shown = list.slice(0, 2).map((b) => `${b.name} ${b.days == null ? '从未巡检' : `${b.days} 天`}`);
   return shown.join('、') + (list.length > 2 ? ` 等 ${list.length} 个` : '');
+}
+function scopeCountText(c) {
+  const b = c.bigs || 0;
+  const s = c.smalls || 0;
+  if (b && s) return `负责 ${b} 大类 ${s} 小类`;
+  if (b) return `负责 ${b} 个大类`;
+  if (s) return `负责 ${s} 个小类`;
+  return '未分配类别';
 }
 const cardPg = ref(null);
 // 日历：格子颜色按巡的种数分 4 档（相对这 30 天里最多的一天）
@@ -269,14 +277,14 @@ const LEGEND = ['idle', 'done', 'overdue', 'rejected'];
       <!-- 统计栏 -->
       <aside class="stats">
         <section class="card blk people">
-          <h2>巡检员 <span class="h-sub">负责的大类超过 {{ data.overdueDays }} 天没人去会标红</span><span v-if="cardPg?.pages > 1" class="pg num">{{ cardPg.page }} / {{ cardPg.pages }}</span></h2>
+          <h2>巡检员 <span class="h-sub">负责的类别超过 {{ data.overdueDays }} 天没人去会标红</span><span v-if="cardPg?.pages > 1" class="pg num">{{ cardPg.page }} / {{ cardPg.pages }}</span></h2>
           <AutoPager v-if="data.cards.length" class="cards" :items="data.cards" :interval="10000" @info="cardPg = $event">
             <template #default="{ item: c }">
               <li class="pc" :class="{ flash: flash.has(c.id), late: c.overdue.length }">
                 <div class="pc-h">
                   <i class="on-dot" :class="{ on: onlineIds.has(c.id) }" :title="onlineIds.has(c.id) ? '在线' : '不在线'"></i>
                   <b>{{ c.name }}</b>
-                  <span class="pc-sub">{{ c.bigs ? `负责 ${c.bigs} 个大类` : '未分配大类' }}</span>
+                  <span class="pc-sub">{{ scopeCountText(c) }}</span>
                   <span class="grow"></span>
                   <span v-if="c.rejected" class="tag red">有 {{ c.rejected }} 条被驳回</span>
                 </div>

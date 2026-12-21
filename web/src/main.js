@@ -4,7 +4,7 @@ import { startQueue } from './m/offline/queue.js';
 import { createRouter, createWebHistory } from 'vue-router';
 import './styles/base.css';
 import App from './App.vue';
-import { session, setUnauthorizedHandler, net } from './api';
+import { session, setSession, setUnauthorizedHandler, net, isMobileDevice } from './api';
 
 const routes = [
   { path: '/', redirect: () => (session.user ? (session.user.role === 'admin' ? '/admin' : '/m') : '/login') },
@@ -46,13 +46,19 @@ const router = createRouter({ history: createWebHistory(), routes });
 router.beforeEach((to) => {
   if (to.meta.public) return true;
   if (!session.token) return { path: '/login', query: { next: to.fullPath } };
+  if (session.user?.role === 'admin' && isMobileDevice()) {
+    setSession('', null);
+    return { path: '/login', query: { reason: 'mobile_admin' } };
+  }
   if (to.matched.some((r) => r.meta.admin) && session.user?.role !== 'admin') return '/m';
+  if (session.user?.mustChangePassword && to.path !== '/m') return '/m';
   return true;
 });
 router.afterEach((to) => {
   const mobile = to.path === '/m' || to.path.startsWith('/m/');
-  setPresenceActive(mobile);
-  if (mobile && session.token) startQueue(); // 离线巡检：补传、防误关、离线资料、预先下载页面
+  const ready = mobile && session.token && !session.user?.mustChangePassword;
+  setPresenceActive(ready);
+  if (ready) startQueue(); // 离线巡检：补传、防误关、离线资料、预先下载页面
   document.title = to.meta.title ? `${to.meta.title} · 物料巡检` : '物料巡检';
 });
 setUnauthorizedHandler(() => {
@@ -88,3 +94,10 @@ router.isReady().then(() => {
 });
 
 createApp(App).use(router).mount('#app');
+
+// PWA 离线壳：仅在 HTTPS / localhost 安全上下文注册，局域网 HTTP 静默跳过
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}

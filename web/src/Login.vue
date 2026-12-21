@@ -1,14 +1,14 @@
 <script setup>
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { api, setSession } from './api';
+import { api, setSession, isMobileDevice } from './api';
 import Figure from './components/Figure.vue';
 
 const router = useRouter();
 const route = useRoute();
 const username = ref('');
 const password = ref('');
-const error = ref('');
+const error = ref(route.query.reason === 'mobile_admin' ? '管理员账号不支持在手机端登录，请使用电脑浏览器访问' : '');
 const busy = ref(false);
 
 async function submit() {
@@ -20,7 +20,7 @@ async function submit() {
   }
   busy.value = true;
   try {
-    const r = await api.post('/api/login', { username: username.value.trim(), password: password.value }, { noRedirect: true });
+    const r = await api.post('/api/login', { username: username.value.trim(), password: password.value, mobile: isMobileDevice() }, { noRedirect: true });
     setSession(r.token, r.user);
     const home = r.user.role === 'admin' ? '/admin' : '/m';
     const next = String(route.query.next || '');

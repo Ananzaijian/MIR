@@ -3,3 +3,7 @@ web/dist/
 data/
 *.log
 backup/
+logs/
+.claude/
+docs/*.png
+docs/*.docx

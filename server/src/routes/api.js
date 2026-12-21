@@ -1,22 +1,22 @@
 // 登录，以及巡检员使用的接口。
 import crypto from 'node:crypto';
-import { db, verifyPassword, bad, HttpError, audit } from '../db.js';
+import { db, verifyPassword, hashPassword, DEFAULT_INSPECTOR_PWD, bad, HttpError, audit } from '../db.js';
 import { processPhoto, deletePhoto, photoView } from '../photos.js';
 import { submitInspection, withdrawInspection, resubmitItem, inspectionDetail, myInspections, myRejections, locationStatus, clientClock, MATERIAL_COLS, MATERIAL_FROM } from '../service.js';
 import { offlineBundle } from '../offline.js';
 import { locationTree, rowDetail, suggestLocations } from '../warehouse.js';
-import { categoryTree, userBigIds, setUserBigIds } from '../categories.js';
+import { publicCategoryTree, userCategoryIds, setUserCategoryIds } from '../categories.js';
 import { beat, leave, arrive, shelfOfLevel, shelfOfMaterial, recordsChanged } from '../presence.js';
 
 export function userFromRequest(req) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return null;
-  return (
-    db
-      .prepare(`SELECT u.id, u.username, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.enabled = 1`)
-      .get(token) || null
-  );
+  const row = db
+    .prepare(`SELECT u.id, u.username, u.name, u.role, u.must_change_password FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.enabled = 1`)
+    .get(token);
+  if (!row) return null;
+  return { id: row.id, username: row.username, name: row.name, role: row.role, mustChangePassword: row.role === 'inspector' && Boolean(row.must_change_password) };
 }
 
 export async function needUser(req) {
@@ -24,12 +24,71 @@ export async function needUser(req) {
   if (!req.user) throw new HttpError(401, '请先登录');
 }
 
+const MOBILE_UA_RE = /Android|iPhone|iPod|Windows Phone|Mobile|HarmonyOS|BlackBerry|IEMobile|Opera Mini/i;
+
+export function isMobileRequest(req) {
+  if (String(req.headers['sec-ch-ua-mobile'] || '').trim() === '?1') return true;
+  return MOBILE_UA_RE.test(String(req.headers['user-agent'] || ''));
+}
+
+function isPrivateIp(ip) {
+  const s = String(ip || '').trim().replace(/^::ffff:/, '');
+  if (!s || s === '::1' || s === 'localhost') return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  return false;
+}
+
+function isPrivateHost(hostHeader) {
+  if (!hostHeader) return true;
+  let host = String(hostHeader).trim().toLowerCase();
+  if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'));
+  else host = host.split(':')[0];
+  if (!host || host === 'localhost' || host.endsWith('.local') || !host.includes('.')) return true;
+  return isPrivateIp(host);
+}
+
+/** 公网穿透请求判定：经 Cloudflare 代理进入（带 cf-ray/cf-connecting-ip）或使用非局域网域名访问 */
+export function isPublicRequest(req) {
+  if (req.headers['cf-ray'] || req.headers['cf-connecting-ip']) return true;
+  return !isPrivateHost(req.headers.host);
+}
+
+/** 客户端真实 IP：当来自本机或局域网反代（cloudflared）时信任 cf-connecting-ip */
+export function clientIp(req) {
+  const remote = req.ip || req.socket?.remoteAddress || '';
+  const cfIp = String(req.headers['cf-connecting-ip'] || '').trim();
+  if (cfIp && isPrivateIp(remote)) return cfIp;
+  return remote || 'unknown';
+}
+
 export async function needAdmin(req) {
   await needUser(req);
   if (req.user.role !== 'admin') throw new HttpError(403, '需要管理员权限');
+  if (isPublicRequest(req)) throw new HttpError(403, '管理后台仅限公司局域网访问');
+  if (isMobileRequest(req)) throw new HttpError(403, '管理员账号不支持在手机端使用，请使用电脑浏览器访问');
 }
 
-const attempts = new Map(); // 简单的登录限速：同一账号 5 分钟内最多错 8 次
+const RATE_WINDOW = 300000;
+const attempts = new Map(); // 登录限速：同一账号 5 分钟内最多错 8 次
+const ipAttempts = new Map(); // 登录限速：同一真实 IP 5 分钟内最多错 20 次
+
+function bumpLimit(map, key, now) {
+  if (map.size > 2000) {
+    for (const [k, v] of map) if (now - v.at >= RATE_WINDOW) map.delete(k);
+  }
+  const cur = map.get(key);
+  map.set(key, { n: cur && now - cur.at < RATE_WINDOW ? cur.n + 1 : 1, at: now });
+}
+
+function isBlocked(map, key, max, now) {
+  const cur = map.get(key);
+  return Boolean(cur && cur.n >= max && now - cur.at < RATE_WINDOW);
+}
+
+const ALLOW_BEFORE_PWD_CHANGE = new Set(['/api/me', '/api/my/password', '/api/logout']);
 
 /** 记下巡检员最近用的浏览器（人员页显示，用来判断手机环境）；没变就不写 */
 function touchUa(userId, req) {
@@ -41,32 +100,73 @@ export default async function api(app) {
   app.post('/login', async (req) => {
     const { username, password } = req.body || {};
     const key = String(username || '').trim().toLowerCase();
-    const a = attempts.get(key);
-    if (a && a.n >= 8 && Date.now() - a.at < 300000) throw new HttpError(429, '尝试次数过多，请 5 分钟后再试');
+    const ip = clientIp(req);
+    const now = Date.now();
+    if (isBlocked(attempts, key, 8, now) || isBlocked(ipAttempts, ip, 20, now)) {
+      throw new HttpError(429, '尝试次数过多，请 5 分钟后再试');
+    }
     const u = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(key);
+    // 先于密码校验拦截管理员在公网或手机端的登录尝试，避免借 400/403 差异探测管理员密码
+    if (u && u.role === 'admin' && isPublicRequest(req)) {
+      throw new HttpError(403, '管理员账号仅限公司局域网登录');
+    }
+    if (u && u.role === 'admin' && (isMobileRequest(req) || req.body?.mobile === true)) {
+      throw new HttpError(403, '管理员账号不支持在手机端登录，请使用电脑浏览器访问');
+    }
     if (!u || !verifyPassword(password ?? '', u.password_hash)) {
-      attempts.set(key, { n: a && Date.now() - a.at < 300000 ? a.n + 1 : 1, at: Date.now() });
+      bumpLimit(attempts, key, now);
+      bumpLimit(ipAttempts, ip, now);
       throw bad('账号或密码不对');
     }
     if (!u.enabled) throw bad('账号已停用，请联系管理员');
     attempts.delete(key);
+    const mustChangePassword = u.role === 'inspector' && (Boolean(u.must_change_password) || String(password ?? '') === DEFAULT_INSPECTOR_PWD);
+    if (mustChangePassword && !u.must_change_password) {
+      db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?').run(u.id);
+    }
     const token = crypto.randomBytes(24).toString('hex');
-    db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, u.id, Date.now());
+    db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, u.id, now);
     touchUa(u.id, req);
-    return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role } };
+    return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role, mustChangePassword } };
   });
 
   app.register(async (r) => {
-    r.addHook('preHandler', needUser);
+    r.addHook('preHandler', async (req) => {
+      await needUser(req);
+      const pathname = req.url.split('?')[0];
+      if (req.user.mustChangePassword && !ALLOW_BEFORE_PWD_CHANGE.has(pathname)) {
+        throw new HttpError(403, '请先修改初始密码后再继续使用', { code: 'MUST_CHANGE_PASSWORD' });
+      }
+    });
 
     r.get('/me', async (req) => req.user);
 
-    // 物料类别（大类 → 小类），以及我负责的大类（巡检员自己可以改）
-    r.get('/categories', async () => categoryTree().map(({ users, ...b }) => b));
-    r.get('/my/categories', async (req) => userBigIds(req.user.id));
+    // 自己修改密码：校验原密码，更新密码并踢掉其他设备的登录会话
+    r.put('/my/password', async (req) => {
+      const oldPassword = String(req.body?.oldPassword ?? '');
+      const newPassword = String(req.body?.newPassword ?? '');
+      if (!oldPassword) throw bad('请输入原密码');
+      if (newPassword.length < 6) throw bad('新密码至少 6 位');
+      if (newPassword.length > 128) throw bad('新密码不能超过 128 位');
+      const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+      if (!row || !verifyPassword(oldPassword, row.password_hash)) throw bad('原密码不对');
+      if (newPassword === oldPassword) throw bad('新密码不能和原密码相同');
+      if (newPassword === DEFAULT_INSPECTOR_PWD) throw bad('新密码不能使用初始密码 123456');
+      const curToken = req.headers.authorization.slice(7);
+      db.transaction(() => {
+        db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(newPassword), req.user.id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, curToken);
+      })();
+      audit(req.user.id, 'update', 'user', req.user.id, { passwordChanged: true });
+      return { ok: true };
+    });
+
+    // 物料类别（大类 → 小类），以及我负责的类别（大类/小类可混选，巡检员自己可以改）
+    r.get('/categories', async () => publicCategoryTree());
+    r.get('/my/categories', async (req) => userCategoryIds(req.user.id));
     r.put('/my/categories', async (req) => {
-      const ids = setUserBigIds(req.user.id, req.body?.bigIds);
-      audit(req.user.id, 'update', 'user', req.user.id, { bigIds: ids });
+      const ids = setUserCategoryIds(req.user.id, req.body?.categoryIds ?? req.body?.bigIds);
+      audit(req.user.id, 'update', 'user', req.user.id, { categoryIds: ids });
       return ids;
     });
 
@@ -116,8 +216,12 @@ export default async function api(app) {
         args.push(Number(categoryId), Number(categoryId));
       }
       if (!levelId && mine === '1') {
-        const bigs = userBigIds(req.user.id);
-        if (bigs.length) where.push(`c.parent_id IN (${bigs.join(',')})`);
+        const mineIds = userCategoryIds(req.user.id);
+        if (mineIds.length) {
+          const ph = mineIds.map(() => '?').join(',');
+          where.push(`(c.id IN (${ph}) OR c.parent_id IN (${ph}))`);
+          args.push(...mineIds, ...mineIds);
+        }
       }
       if (!levelId && !kw && !Number(categoryId)) return [];
       const offset = Math.max(0, Number(req.query.offset) || 0);

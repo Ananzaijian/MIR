@@ -10,14 +10,15 @@ const inspectors = () => db.prepare(`SELECT id, name FROM users WHERE role = 'in
 /**
  * 每个在用巡检员一张卡片：
  * - last：最近一次提交的巡检（时间、巡了几种、在哪些区域、那次的 3 张照片）
- * - overdue：他负责的大类里，超过“超期天数”没人去过的（任何人巡过都算去过），从未巡过的 days 为 null
+ * - overdue：他负责的大类/小类里，超过“超期天数”没人去过的（按分配粒度各自算，任何人巡过都算去过），从未巡过的 days 为 null
  * - rejected：他还没重交的驳回条数
  * 排序：有超期的在前（最久没去的最前），其余按最近一次巡检从新到旧。
  */
 export function inspectorCards(now = Date.now()) {
   const limit = getSettings().overdue_days;
   const today = dayStart(now);
-  // 只算有物料的大类：空大类没东西可巡
+  const bigIdsAll = new Set(db.prepare('SELECT id FROM categories WHERE parent_id IS NULL').all().map((r) => r.id));
+  // 只算有物料的大类/小类：空类别没东西可巡
   const bigs = new Map(
     db
       .prepare(
@@ -27,11 +28,29 @@ export function inspectorCards(now = Date.now()) {
       .all()
       .map((b) => [b.id, b.name]),
   );
+  const smalls = new Map(
+    db
+      .prepare(
+        `SELECT c.id, cb.name || '_' || c.name AS name FROM categories c JOIN categories cb ON cb.id = c.parent_id JOIN materials m ON m.category_id = c.id AND m.deleted = 0
+         GROUP BY c.id`,
+      )
+      .all()
+      .map((s) => [s.id, s.name]),
+  );
   const lastOfBig = new Map(
     db
       .prepare(
         `SELECT c.parent_id AS id, MAX(ins.submitted_at) AS at FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
          JOIN materials m ON m.id = it.material_id JOIN categories c ON c.id = m.category_id WHERE ${VALID} GROUP BY c.parent_id`,
+      )
+      .all()
+      .map((r) => [r.id, r.at]),
+  );
+  const lastOfSmall = new Map(
+    db
+      .prepare(
+        `SELECT m.category_id AS id, MAX(ins.submitted_at) AS at FROM inspection_items it JOIN inspections ins ON ins.id = it.inspection_id
+         JOIN materials m ON m.id = it.material_id WHERE m.category_id IS NOT NULL AND ${VALID} GROUP BY m.category_id`,
       )
       .all()
       .map((r) => [r.id, r.at]),
@@ -53,11 +72,14 @@ export function inspectorCards(now = Date.now()) {
 
   const cards = inspectors().map((u) => {
     const mine = (assigned.get(u.id) || []).map((r) => r.category_id);
+    const bigCount = mine.filter((id) => bigIdsAll.has(id)).length;
+    const smallCount = mine.length - bigCount;
     const overdue = mine
-      .filter((id) => bigs.has(id))
+      .filter((id) => bigs.has(id) || smalls.has(id))
       .map((id) => {
-        const at = lastOfBig.get(id);
-        return { name: bigs.get(id), days: at ? Math.round((today - dayStart(at)) / DAY) : null };
+        const isBig = bigs.has(id);
+        const at = isBig ? lastOfBig.get(id) : lastOfSmall.get(id);
+        return { name: isBig ? bigs.get(id) : smalls.get(id), days: at ? Math.round((today - dayStart(at)) / DAY) : null };
       })
       .filter((b) => b.days == null || b.days > limit)
       .sort((a, b) => (b.days ?? Infinity) - (a.days ?? Infinity));
@@ -73,7 +95,7 @@ export function inspectorCards(now = Date.now()) {
         photos: insPhotos.all(li.id).map((p) => ({ thumb: `/photos/${p.thumb}`, url: `/photos/${p.file}` })),
       };
     }
-    return { id: u.id, name: u.name, bigs: mine.length, last, overdue, rejected: pending.get(u.id).n };
+    return { id: u.id, name: u.name, bigs: bigCount, smalls: smallCount, last, overdue, rejected: pending.get(u.id).n };
   });
   const worst = (c) => (c.overdue.length ? (c.overdue[0].days ?? Infinity) : -1);
   return cards.sort((a, b) => worst(b) - worst(a) || (b.last?.at || 0) - (a.last?.at || 0) || a.id - b.id);

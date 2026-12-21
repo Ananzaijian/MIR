@@ -130,7 +130,7 @@ export async function kick() {
         await sendOne(e);
         sent++;
       } catch (err) {
-        if (err.network || err.status === 401 || err.status >= 500) break; // 没网、掉登录、服务器出错：等下次
+        if (err.network || err.status === 401 || err.code === 'MUST_CHANGE_PASSWORD' || err.status >= 500) break; // 没网、掉登录、待改初始密码、服务器出错：等下次
         e.failed = true;
         e.error = err.message;
         await persist();

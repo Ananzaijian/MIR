@@ -3,7 +3,7 @@
 import { getSettings } from './db.js';
 import { currentRows } from './service.js';
 import { listFloors, areaLevels } from './warehouse.js';
-import { categoryTree, userBigIds } from './categories.js';
+import { publicCategoryTree, userCategoryIds } from './categories.js';
 import { rowLabel, shelfLabel, locationText } from '../../shared/layout.js';
 
 /** materials 每一行的列，顺序和 MATERIAL_ROW 一致（手机端按这个解开） */
@@ -32,8 +32,8 @@ export function offlineBundle(userId, now = Date.now()) {
   return {
     at: now,
     overdueDays: getSettings().overdue_days,
-    categories: categoryTree().map(({ users, ...b }) => b),
-    mine: userBigIds(userId),
+    categories: publicCategoryTree(),
+    mine: userCategoryIds(userId),
     floors,
     columns: MATERIAL_ROW,
     materials,

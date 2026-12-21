@@ -30,3 +30,14 @@ export function parseCategory(text) {
 export function categoryText(big, small) {
   return big && small ? `${big}_${small}` : '';
 }
+
+/** 把混有大类/小类 id 的负责范围转成展示文案：大类写大类名，小类写 `大类_小类` */
+export function categoryLabels(tree, ids) {
+  if (!tree?.length || !ids?.length) return [];
+  const labelOf = new Map();
+  for (const b of tree) {
+    labelOf.set(b.id, b.name);
+    for (const s of b.children || []) labelOf.set(s.id, `${b.name}_${s.name}`);
+  }
+  return ids.map((id) => labelOf.get(id)).filter(Boolean);
+}

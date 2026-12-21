@@ -67,7 +67,8 @@ async function submit() {
 }
 
 async function remove(level, item) {
-  if (!(await confirm(`删除${level === 'big' ? '大类' : '小类'}“${item.name}”？`, level === 'big' && item.users ? `有 ${item.users} 个巡检员负责这个大类，删除后会从他们的负责范围里去掉。` : '', { okText: '删除', danger: true }))) return;
+  const kindText = level === 'big' ? '大类' : '小类';
+  if (!(await confirm(`删除${kindText}“${item.name}”？`, item.users ? `有 ${item.users} 个巡检员负责这个${kindText}，删除后会从他们的负责范围里去掉。` : '', { okText: '删除', danger: true }))) return;
   try {
     await api.del(`/api/admin/categories/${item.id}`);
     if (level === 'big') bigId.value = null;
@@ -84,7 +85,7 @@ async function remove(level, item) {
     <div class="page-head">
       <div>
         <h1>物料类别</h1>
-        <p class="sub">两层：大类 → 小类，导入导出写成“大类_小类”，如 电料类_断路器 · 物料挂小类，巡检员负责大类</p>
+        <p class="sub">两层：大类 → 小类，导入导出写成“大类_小类”，如 电料类_断路器 · 物料挂小类，巡检员可负责大类或小类</p>
       </div>
       <div class="actions"><button class="btn primary" @click="open('new', 'big')">＋ 新建大类</button></div>
     </div>
@@ -107,14 +108,15 @@ async function remove(level, item) {
           <button class="btn sm ghost" @click="open('merge', 'big', big)">合并到…</button>
           <button class="btn sm ghost danger" @click="remove('big', big)">删除</button>
         </div>
-        <p class="muted small" style="margin-bottom: 12px">{{ big.count }} 种物料 · {{ big.users ? `${big.users} 个巡检员负责` : '没有巡检员负责' }}</p>
+        <p class="muted small" style="margin-bottom: 12px">{{ big.count }} 种物料 · {{ big.users ? `${big.users} 个巡检员整类负责` : '没有巡检员整类负责' }}</p>
         <table class="table">
           <thead>
-            <tr><th>小类</th><th class="r">物料</th><th class="r">操作</th></tr>
+            <tr><th>小类</th><th class="r">直属负责人</th><th class="r">物料</th><th class="r">操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="s in big.children" :key="s.id">
               <td><b>{{ s.name }}</b> <span class="muted small">{{ big.name }}_{{ s.name }}</span></td>
+              <td class="r num muted">{{ s.users ? `${s.users} 人` : '—' }}</td>
               <td class="r num">{{ s.count }}</td>
               <td class="r" style="white-space: nowrap">
                 <button class="btn sm ghost" @click="open('rename', 'small', s)">改名</button>
@@ -150,7 +152,7 @@ async function remove(level, item) {
               <option value="" disabled>选择{{ op.level === 'big' ? '大类' : '小类' }}</option>
               <option v-for="c in mergeTargets" :key="c.id" :value="c.id">{{ c.name }}（{{ c.count }} 种）</option>
             </select>
-            <span class="hint">{{ op.level === 'big' ? '小类一起移过去，同名的小类会合并；负责原大类的巡检员改为负责目标大类。' : '只能合并到同一个大类下的小类。' }}</span>
+            <span class="hint">{{ op.level === 'big' ? '小类一起移过去，同名的小类会合并；负责原大类/小类的巡检员一并迁过去。' : '只能合并到同一个大类下的小类；负责原小类的巡检员也会一并迁过去。' }}</span>
           </div>
         </div>
         <div class="drawer-foot">

@@ -7,7 +7,7 @@ import { fmtClock, fmtAgo, fmtTime, STATUS_TEXT, locText } from '@/api';
 import { bundle, loadBundle, refreshBundle, searchMaterials, levelMaterials, locationTree, rowDetail } from './offline/bundle.js';
 import { useLatest } from '@/latest';
 import { reportLevel } from './presence.js';
-import { cats, loadCats, bigNames } from './categories.js';
+import { cats, loadCats, mineLabels } from './categories.js';
 import MyCategories from './MyCategories.vue';
 
 const props = defineProps({ taken: { type: Array, default: () => [] } }); // 草稿里已登记的物料 id
@@ -28,10 +28,26 @@ const smallId = ref('');
 watch(bigId, () => (smallId.value = ''));
 const showCats = ref(false);
 onMounted(() => loadCats().catch(() => {}));
-const bigOptions = computed(() => (scope.value === 'mine' && cats.mine.length ? cats.tree.filter((b) => cats.mine.includes(b.id)) : cats.tree));
-const smallOptions = computed(() => cats.tree.find((b) => b.id === Number(bigId.value))?.children || []);
+const mineSet = computed(() => new Set(cats.mine));
+const bigOptions = computed(() =>
+  scope.value === 'mine' && cats.mine.length
+    ? cats.tree.filter((b) => mineSet.value.has(b.id) || (b.children || []).some((s) => mineSet.value.has(s.id)))
+    : cats.tree,
+);
+const smallOptions = computed(() => {
+  const big = cats.tree.find((b) => b.id === Number(bigId.value));
+  if (!big) return [];
+  const children = big.children || [];
+  if (scope.value === 'mine' && cats.mine.length && !mineSet.value.has(big.id)) {
+    return children.filter((s) => mineSet.value.has(s.id));
+  }
+  return children;
+});
 watch(bigOptions, (list) => {
   if (bigId.value && !list.some((b) => b.id === Number(bigId.value))) bigId.value = '';
+});
+watch(smallOptions, (list) => {
+  if (smallId.value && !list.some((s) => s.id === Number(smallId.value))) smallId.value = '';
 });
 const hasQuery = computed(() => !!q.value.trim() || !!bigId.value);
 const params = () => ({ q: q.value.trim(), categoryId: smallId.value || bigId.value, mine: scope.value === 'mine' });
@@ -245,8 +261,8 @@ function lastText(m) {
         </select>
       </div>
       <p v-if="scope === 'mine'" class="m-pad scope-tip muted small">
-        <template v-if="cats.mine.length">只看：{{ bigNames(cats.mine).join('、') }}</template>
-        <template v-else>还没设负责的大类，现在显示全部</template>
+        <template v-if="cats.mine.length">只看：{{ mineLabels(cats.mine).join('、') }}</template>
+        <template v-else>还没设负责的类别，现在显示全部</template>
         <button class="link" @click="showCats = true">修改</button>
       </p>
       <MyCategories v-model:show="showCats" />

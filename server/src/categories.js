@@ -1,4 +1,4 @@
-// 物料类别：两层（大类 → 小类）。物料挂小类，巡检员负责若干大类。
+// 物料类别：两层（大类 → 小类）。物料挂小类，巡检员可负责大类或小类。
 import { db, bad, HttpError } from './db.js';
 import { cleanCategoryName, parseCategory } from '../../shared/category.js';
 
@@ -7,7 +7,7 @@ export const CATEGORY_JOIN = `LEFT JOIN categories c ON c.id = m.category_id LEF
 export const CATEGORY_COLS = `m.category_id AS categoryId, c.parent_id AS bigId, cb.name AS bigName, c.name AS smallName,
   CASE WHEN c.id IS NULL THEN '' ELSE cb.name || '_' || c.name END AS category`;
 
-/** 大类 → 小类，带物料数；大类另带负责的巡检员人数 */
+/** 大类 → 小类，带物料数及直属负责的巡检员人数 */
 export function categoryTree() {
   const all = db.prepare('SELECT id, parent_id AS parentId, name FROM categories ORDER BY name').all();
   const counts = new Map(db.prepare('SELECT category_id AS id, COUNT(*) AS n FROM materials WHERE deleted = 0 AND category_id IS NOT NULL GROUP BY category_id').all().map((r) => [r.id, r.n]));
@@ -16,9 +16,14 @@ export function categoryTree() {
   return all
     .filter((c) => !c.parentId)
     .map((b) => {
-      const children = (byParent.get(b.id) || []).map((s) => ({ id: s.id, name: s.name, count: counts.get(s.id) || 0 }));
+      const children = (byParent.get(b.id) || []).map((s) => ({ id: s.id, name: s.name, users: users.get(s.id) || 0, count: counts.get(s.id) || 0 }));
       return { id: b.id, name: b.name, users: users.get(b.id) || 0, count: children.reduce((a, s) => a + s.count, 0), children };
     });
+}
+
+/** 大类 → 小类（不含负责人数，供手机端和离线包用） */
+export function publicCategoryTree() {
+  return categoryTree().map(({ users: _, children, ...b }) => ({ ...b, children: children.map(({ users: __, ...s }) => s) }));
 }
 
 function checkName(name) {
@@ -89,8 +94,8 @@ export function renameCategory(id, name) {
 
 /**
  * 把 id 合并进 intoId（同一层才能合并）：
- * - 小类：物料移过去，删掉原小类
- * - 大类：小类逐个移过去（目标里有同名小类的再合并），负责的巡检员也移过去，删掉原大类
+ * - 小类：物料和负责该小类的巡检员移过去（已负责目标整个大类的不重复挂小类），删掉原小类
+ * - 大类：小类逐个移过去（目标里有同名小类的再合并），负责原大类/小类的巡检员一并移过去并去重，删掉原大类
  */
 export function mergeCategory(id, intoId) {
   const a = db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
@@ -98,20 +103,36 @@ export function mergeCategory(id, intoId) {
   if (!a || !b) throw new HttpError(404, '类别不存在');
   if (a.id === b.id) throw bad('不能合并到自己');
   if (!!a.parent_id !== !!b.parent_id) throw bad('只能大类并大类、小类并小类');
+  const moveSmallAssignees = (fromSmall, toSmall, targetBig) => {
+    db.prepare(
+      `INSERT OR IGNORE INTO user_categories (user_id, category_id)
+       SELECT uc.user_id, ? FROM user_categories uc
+       WHERE uc.category_id = ?
+         AND NOT EXISTS (SELECT 1 FROM user_categories p WHERE p.user_id = uc.user_id AND p.category_id = ?)`,
+    ).run(toSmall, fromSmall, targetBig);
+  };
   db.transaction(() => {
     if (a.parent_id) {
       db.prepare('UPDATE materials SET category_id = ? WHERE category_id = ?').run(b.id, a.id);
+      moveSmallAssignees(a.id, b.id, b.parent_id);
     } else {
       for (const s of db.prepare('SELECT * FROM categories WHERE parent_id = ?').all(a.id)) {
         const same = findCat(b.id, s.name);
         if (same) {
           db.prepare('UPDATE materials SET category_id = ? WHERE category_id = ?').run(same, s.id);
+          moveSmallAssignees(s.id, same, b.id);
           db.prepare('DELETE FROM categories WHERE id = ?').run(s.id);
         } else {
           db.prepare('UPDATE categories SET parent_id = ? WHERE id = ?').run(b.id, s.id);
         }
       }
       db.prepare('INSERT OR IGNORE INTO user_categories (user_id, category_id) SELECT user_id, ? FROM user_categories WHERE category_id = ?').run(b.id, a.id);
+      // 已负责目标整个大类的巡检员，不再保留其下的冗余小类
+      db.prepare(
+        `DELETE FROM user_categories
+         WHERE category_id IN (SELECT id FROM categories WHERE parent_id = ?)
+           AND user_id IN (SELECT user_id FROM user_categories WHERE category_id = ?)`,
+      ).run(b.id, b.id);
     }
     db.prepare('DELETE FROM categories WHERE id = ?').run(a.id);
   })();
@@ -133,19 +154,30 @@ export function deleteCategory(id) {
   return c;
 }
 
-/** 巡检员负责的大类 id */
-export function userBigIds(userId) {
+/** 巡检员负责的类别 id（可混含大类和小类） */
+export function userCategoryIds(userId) {
   return db.prepare('SELECT category_id AS id FROM user_categories WHERE user_id = ? ORDER BY category_id').all(userId).map((r) => r.id);
 }
 
-export function setUserBigIds(userId, ids) {
+/** 设置巡检员负责的类别（允许大类和小类混选；选了大类时自动去掉该大类下的冗余小类） */
+export function setUserCategoryIds(userId, ids) {
   if (!Array.isArray(ids)) throw bad('类别不对');
-  const clean = [...new Set(ids.map(Number))];
-  for (const id of clean) {
-    const c = db.prepare('SELECT parent_id FROM categories WHERE id = ?').get(id);
-    if (!c) throw bad('类别不存在，请刷新后重选');
-    if (c.parent_id) throw bad('巡检员只对应大类');
+  const parsed = [];
+  for (const raw of ids) {
+    if (typeof raw === 'boolean' || raw === null || (typeof raw === 'string' && !raw.trim())) throw bad('类别不对');
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n <= 0) throw bad('类别不对');
+    parsed.push(n);
   }
+  const unique = [...new Set(parsed)];
+  const rows = [];
+  for (const id of unique) {
+    const c = db.prepare('SELECT id, parent_id FROM categories WHERE id = ?').get(id);
+    if (!c) throw bad('类别不存在，请刷新后重选');
+    rows.push(c);
+  }
+  const bigSet = new Set(rows.filter((c) => !c.parent_id).map((c) => c.id));
+  const clean = rows.filter((c) => !c.parent_id || !bigSet.has(c.parent_id)).map((c) => c.id).sort((a, b) => a - b);
   db.transaction(() => {
     db.prepare('DELETE FROM user_categories WHERE user_id = ?').run(userId);
     for (const id of clean) db.prepare('INSERT INTO user_categories (user_id, category_id) VALUES (?, ?)').run(userId, id);

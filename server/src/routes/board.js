@@ -1,6 +1,7 @@
 // 看板接口：只读 token 访问，不暴露任何驳回操作。
 import crypto from 'node:crypto';
 import { db, getSettings, HttpError } from '../db.js';
+import { isPublicRequest } from './api.js';
 import { currentRows, VALID } from '../service.js';
 import { materialStatus, levelStatus, visitedStatus } from '../../../shared/rules.js';
 import { inspectorCards, inspectionCalendar } from '../inspectors.js';
@@ -118,7 +119,10 @@ export function shelfDetail(shelfId) {
 }
 
 export default async function board(app) {
-  app.addHook('preHandler', async (req) => checkToken(req));
+  app.addHook('preHandler', async (req) => {
+    if (isPublicRequest(req)) throw new HttpError(403, '看板仅限公司局域网访问');
+    checkToken(req);
+  });
   app.get('/', async () => boardData());
   app.get('/people', async () => peopleData());
   app.get('/shelf/:id', async (req) => shelfDetail(Number(req.params.id)));

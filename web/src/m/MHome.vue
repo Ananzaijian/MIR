@@ -3,12 +3,14 @@ import { onMounted, ref, computed, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import { showConfirmDialog, showDialog, showToast, Pagination } from 'vant';
 import { api, session, setSession, fmtAgo, fmtTime, net } from '@/api';
-import { queue, kick, retry, discard, clearNotices, pendingPhotos } from './offline/queue.js';
+import { queue, kick, retry, discard, clearNotices, pendingPhotos, startQueue } from './offline/queue.js';
+import { setPresenceActive } from './presence.js';
 import { bundle } from './offline/bundle.js';
 import { draft, startDraft, reloadDraft } from './draft';
 import Figure from '@/components/Figure.vue';
 import MyCategories from './MyCategories.vue';
-import { cats, loadCats, bigNames } from './categories.js';
+import ChangePassword from './ChangePassword.vue';
+import { cats, loadCats, mineLabels } from './categories.js';
 
 const router = useRouter();
 const list = ref(null);
@@ -64,16 +66,48 @@ async function load() {
     stats.value = { todayItems: r.todayItems, rejected: r.rejected };
     error.value = '';
   } catch (e) {
+    if (e.code === 'MUST_CHANGE_PASSWORD' && session.user) {
+      setPresenceActive(false);
+      setSession(session.token, { ...session.user, mustChangePassword: true });
+      showPwd.value = true;
+      return;
+    }
     error.value = e.message;
   }
 }
 const showCats = ref(false);
-const mineText = computed(() => (cats.mine.length ? bigNames(cats.mine).join('、') : '未设置（不限）'));
-onMounted(() => {
+const showPwd = ref(false);
+const mustChangePwd = computed(() => Boolean(session.user?.mustChangePassword));
+const mineText = computed(() => (cats.mine.length ? mineLabels(cats.mine).join('、') : '未设置（不限）'));
+function bootstrap() {
+  setPresenceActive(true);
+  startQueue();
   load();
   loadCats(true).catch(() => {});
   kick();
+}
+onMounted(() => {
+  if (mustChangePwd.value) {
+    showPwd.value = true;
+    return;
+  }
+  bootstrap();
 });
+function onPasswordChanged() {
+  bootstrap();
+}
+async function doLogout(tip = false) {
+  try {
+    await api.post('/api/logout');
+  } catch {}
+  setPresenceActive(false);
+  setSession('', null);
+  router.replace('/login');
+  if (tip) showToast('已退出');
+}
+async function forceLogout() {
+  await doLogout(false);
+}
 // 翻页后回到列表顶部
 watch(page, async () => {
   await load();
@@ -96,12 +130,7 @@ async function logout() {
   } catch {
     return;
   }
-  try {
-    await api.post('/api/logout');
-  } catch {}
-  setSession('', null);
-  router.replace('/login');
-  showToast('已退出');
+  await doLogout(true);
 }
 </script>
 
@@ -113,6 +142,7 @@ async function logout() {
         <h1 class="m-title">你好，{{ session.user?.name }}</h1>
       </div>
       <RouterLink v-if="session.user?.role === 'admin'" to="/admin" class="m-btn slim">后台</RouterLink>
+      <button class="m-btn slim" @click="showPwd = true">改密码</button>
       <button class="m-btn slim" @click="logout">退出</button>
     </header>
 
@@ -151,7 +181,7 @@ async function logout() {
       </button>
 
       <button class="m-card tap mine" @click="showCats = true">
-        <span class="muted small">我负责的大类</span>
+        <span class="muted small">我负责的类别</span>
         <span class="grow ellipsis">{{ mineText }}</span>
         <span class="muted">修改 ›</span>
       </button>
@@ -188,6 +218,7 @@ async function logout() {
         <span class="muted">›</span>
       </RouterLink>
       <MyCategories v-model:show="showCats" />
+      <ChangePassword v-model:show="showPwd" :required="mustChangePwd" @changed="onPasswordChanged" @logout="forceLogout" />
       <Pagination v-if="total > size" v-model="page" class="pg" :total-items="total" :items-per-page="size" mode="simple" prev-text="上一页" next-text="下一页" />
     </div>
   </div>

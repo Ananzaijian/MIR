@@ -7,6 +7,15 @@ export const session = reactive({
   user: JSON.parse(localStorage.getItem('mir_user') || 'null'),
 });
 
+const MOBILE_UA_RE = /Android|iPhone|iPod|Windows Phone|Mobile|HarmonyOS|BlackBerry|IEMobile|Opera Mini/i;
+export function isMobileDevice() {
+  if (typeof navigator === 'undefined') return false;
+  if (navigator.userAgentData?.mobile) return true;
+  if (MOBILE_UA_RE.test(navigator.userAgent || '')) return true;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 767px) and (pointer: coarse)').matches) return true;
+  return false;
+}
+
 export function setSession(token, user) {
   session.token = token || '';
   session.user = user || null;
@@ -61,11 +70,15 @@ async function request(method, url, body, opts = {}) {
   }
   if (!res.ok) {
     let msg = `请求失败（${res.status}）`;
+    let code;
     try {
-      msg = (await res.json()).error || msg;
+      const data = await res.json();
+      msg = data.error || msg;
+      code = data.code;
     } catch {}
     const err = new Error(msg);
     err.status = res.status;
+    if (code) err.code = code;
     throw err;
   }
   if (opts.blob) return res.blob();

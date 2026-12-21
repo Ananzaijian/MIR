@@ -1,8 +1,9 @@
-// 手机端：类别树和“我负责的大类”，各页面共用一份。
+// 手机端：类别树和“我负责的类别（大类/小类）”，各页面共用一份。
 // 有网时从服务器取；没网时用离线资料包里的那份。
 import { reactive } from 'vue';
 import { api } from '@/api';
 import { loadBundle, categoriesOf, mineOf, setMine } from './offline/bundle.js';
+import { categoryLabels } from '@shared/category.js';
 
 export const cats = reactive({ tree: [], mine: [], loaded: false });
 
@@ -14,6 +15,7 @@ export function loadCats(force = false) {
       .then(([tree, mine]) => {
         cats.tree = tree;
         cats.mine = mine;
+        setMine(mine);
         cats.loaded = true;
         return cats;
       })
@@ -30,11 +32,11 @@ export function loadCats(force = false) {
   return loading;
 }
 
-/** 改我负责的大类：要联网 */
+/** 改我负责的类别：要联网 */
 export async function saveMine(ids) {
-  cats.mine = await api.put('/api/my/categories', { bigIds: ids });
+  cats.mine = await api.put('/api/my/categories', { categoryIds: ids });
   setMine(cats.mine);
   return cats.mine;
 }
 
-export const bigNames = (ids) => ids.map((id) => cats.tree.find((b) => b.id === id)?.name).filter(Boolean);
+export const mineLabels = (ids) => categoryLabels(cats.tree, ids);

@@ -41,7 +41,7 @@ before(async () => {
   kit1 = mat('K1', 'A001-01-02', '厨房工具_锅');
   cats.categoryFromText('空大类_没东西'); // 没物料的大类不算超期
   const big = (name) => db.prepare('SELECT id FROM categories WHERE parent_id IS NULL AND name = ?').get(name).id;
-  cats.setUserBigIds(zhang.id, [big('五金件'), big('电料类'), big('厨房工具'), big('空大类')]);
+  cats.setUserCategoryIds(zhang.id, [big('五金件'), big('电料类'), big('厨房工具'), big('空大类')]);
 });
 
 after(() => {
@@ -89,7 +89,7 @@ test('排序：有超期的在前；其余按最近一次从新到旧', () => {
   submit(wang, at(0, 11), el1);
   assert.deepEqual(cards(NOW).map((c) => c.name), ['王五', '张三']);
   const big = (name) => db.prepare('SELECT id FROM categories WHERE parent_id IS NULL AND name = ?').get(name).id;
-  cats.setUserBigIds(zhang.id, [big('五金件'), big('电料类'), big('厨房工具'), big('空大类')]);
+  cats.setUserCategoryIds(zhang.id, [big('五金件'), big('电料类'), big('厨房工具'), big('空大类')]);
 });
 
 test('被驳回还没重交的条数显示在卡片上', () => {
@@ -119,4 +119,24 @@ test('巡检日历：30 天，最后一天是今天；格子是没被驳回的�
   assert.equal(calendar(NOW).rows.find((r) => r.id === wang.id).days[29 - 1], 1);
   svc.withdrawInspection(wang, w.id, at(1, 11));
   assert.equal(calendar(NOW).rows.find((r) => r.id === wang.id).days[29 - 1], 0);
+});
+
+test('只负责小类时：按小类各自算超期，同大类下的其他小类巡过不算；小类本身巡过即消超期', () => {
+  const smallNut = db.prepare(`SELECT c.id FROM categories c JOIN categories cb ON cb.id = c.parent_id WHERE cb.name = '五金件' AND c.name = '螺母'`).get().id;
+  const smallEmpty = db.prepare(`SELECT c.id FROM categories c JOIN categories cb ON cb.id = c.parent_id WHERE cb.name = '空大类' AND c.name = '没东西'`).get().id;
+  const bigEl = db.prepare(`SELECT id FROM categories WHERE parent_id IS NULL AND name = '电料类'`).get().id;
+  // 王五负责 1 个大类（电料类，今天巡过） + 2 个小类（五金件_螺母：hw2 今天巡过；先测一个 10 天前的或从未巡过的小类）
+  const smallPot = db.prepare(`SELECT c.id FROM categories c JOIN categories cb ON cb.id = c.parent_id WHERE cb.name = '厨房工具' AND c.name = '锅'`).get().id;
+  cats.setUserCategoryIds(wang.id, [bigEl, smallNut, smallPot, smallEmpty]);
+  const c1 = card(wang);
+  assert.equal(c1.bigs, 1);
+  assert.equal(c1.smalls, 3);
+  // 厨房工具_锅 还没有效巡检记录 → 超期；即使同大类的另一小类（厨房工具_铲）今天巡过，也不消除 厨房工具_锅 的超期
+  const lv = db.prepare(`SELECT id FROM shelf_levels WHERE code = 'A001-01-02'`).get().id;
+  const kit2 = Number(db.prepare('INSERT INTO materials (code, name, shelf_level_id, category_id, created_at) VALUES (?,?,?,?,?)').run('K2', '物料K2', lv, cats.categoryFromText('厨房工具_铲'), at(40)).lastInsertRowid);
+  submit(wang, at(0, 11), kit2);
+  assert.deepEqual(card(wang).overdue, [{ name: '厨房工具_锅', days: null }]);
+  // 巡一次 厨房工具_锅 后超期消除
+  submit(wang, at(0, 12), kit1);
+  assert.deepEqual(card(wang).overdue, []);
 });

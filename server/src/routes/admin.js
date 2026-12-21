@@ -1,7 +1,7 @@
 // 管理员接口：账号、库位、物料、驳回、汇总、配置。
 import ExcelJS from 'exceljs';
 import crypto from 'node:crypto';
-import { db, audit, bad, HttpError, hashPassword, getSettings, setSetting, DEFAULT_SETTINGS, parseDay, fmtTime, dayStart } from '../db.js';
+import { db, audit, bad, HttpError, hashPassword, DEFAULT_INSPECTOR_PWD, getSettings, setSetting, DEFAULT_SETTINGS, parseDay, fmtTime, dayStart } from '../db.js';
 import { needAdmin } from './api.js';
 import { listFloors, saveFloor, deleteFloor, resolveLocation, floorView, spotNames } from '../warehouse.js';
 import { MATERIAL_COLS, MATERIAL_FROM, VALID, PENDING, currentRows, itemPhotos, rejectItems, unrejectItem } from '../service.js';
@@ -11,7 +11,7 @@ import { expiredPhotos, purgeExpired, cleanOrphans } from '../photos.js';
 import { lanHosts } from '../net.js';
 import { recordsChanged } from '../presence.js';
 import { readSheet, previewImport, runImport, previewView } from '../importer.js';
-import { categoryTree, checkCategoryId, createCategory, renameCategory, mergeCategory, deleteCategory, userBigIds, setUserBigIds } from '../categories.js';
+import { categoryTree, checkCategoryId, createCategory, renameCategory, mergeCategory, deleteCategory, setUserCategoryIds } from '../categories.js';
 
 const AUDIT_ACTION = { submit: '提交', resubmit: '重新提交', withdraw: '撤回', reject: '驳回', unreject: '撤销驳回', create: '新增', update: '修改', delete: '删除', import: '导入', merge: '合并', purge: '清理', reset: '重置' };
 const AUDIT_ENTITY = { category: '类别', inspection: '巡检', item: '巡检记录', user: '账号', material: '物料', floor: '区域布局', settings: '配置', photos: '照片', board_token: '看板链接' };
@@ -87,7 +87,7 @@ export default async function admin(app) {
 
   // ================= 账号 =================
   app.get('/users', async () => {
-    const bigs = Map.groupBy(db.prepare('SELECT user_id, category_id FROM user_categories').all(), (r) => r.user_id);
+    const assigned = Map.groupBy(db.prepare('SELECT user_id, category_id FROM user_categories ORDER BY category_id').all(), (r) => r.user_id);
     return db
       .prepare(
         `SELECT u.id, u.username, u.name, u.role, u.enabled, u.created_at AS createdAt, u.last_ua AS lastUa, u.last_ua_at AS lastUaAt,
@@ -95,10 +95,14 @@ export default async function admin(app) {
          FROM users u ORDER BY u.role, u.username`,
       )
       .all()
-      .map((u) => ({ ...u, bigIds: (bigs.get(u.id) || []).map((r) => r.category_id) }));
+      .map((u) => {
+        const categoryIds = (assigned.get(u.id) || []).map((r) => r.category_id);
+        return { ...u, categoryIds, bigIds: categoryIds };
+      });
   });
 
   const adminCount = () => db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND enabled = 1`).get().n;
+  const needPwdChange = (role, pw) => (role === 'inspector' && String(pw) === DEFAULT_INSPECTOR_PWD ? 1 : 0);
 
   app.post('/users', async (req) => {
     const b = req.body || {};
@@ -109,12 +113,17 @@ export default async function admin(app) {
     if (String(b.password || '').length < 6) throw bad('密码至少 6 位');
     if (!['inspector', 'admin'].includes(b.role)) throw bad('角色不对');
     if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username)) throw bad('账号已存在');
+    const catIds = b.categoryIds ?? b.bigIds;
+    let savedCatIds;
+    const mustChange = needPwdChange(b.role, b.password);
     const id = db.transaction(() => {
-      const id = Number(db.prepare('INSERT INTO users (username, password_hash, name, role, created_at) VALUES (?,?,?,?,?)').run(username, hashPassword(b.password), name, b.role, Date.now()).lastInsertRowid);
-      if (b.bigIds) setUserBigIds(id, b.bigIds);
+      const id = Number(
+        db.prepare('INSERT INTO users (username, password_hash, name, role, must_change_password, created_at) VALUES (?,?,?,?,?,?)').run(username, hashPassword(b.password), name, b.role, mustChange, Date.now()).lastInsertRowid,
+      );
+      if (catIds != null) savedCatIds = setUserCategoryIds(id, catIds);
       return id;
     })();
-    audit(req.user.id, 'create', 'user', id, { username, name, role: b.role, bigIds: b.bigIds });
+    audit(req.user.id, 'create', 'user', id, { username, name, role: b.role, categoryIds: savedCatIds });
     return { id };
   });
 
@@ -131,15 +140,22 @@ export default async function admin(app) {
     const losingAdmin = u.role === 'admin' && u.enabled && (role !== 'admin' || !enabled);
     if (losingAdmin && id === req.user.id) throw bad('不能停用或降级自己的账号');
     if (losingAdmin && adminCount() <= 1) throw bad('至少要保留一个可用的管理员');
-    db.prepare('UPDATE users SET name = ?, role = ?, enabled = ? WHERE id = ?').run(name, role, enabled, id);
-    if (b.bigIds) setUserBigIds(id, b.bigIds);
-    if (b.password != null && b.password !== '') {
-      if (String(b.password).length < 6) throw bad('密码至少 6 位');
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.password), id);
-      if (id !== req.user.id) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    }
-    if (!enabled) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    audit(req.user.id, 'update', 'user', id, { name, role, enabled, bigIds: b.bigIds, passwordReset: !!b.password });
+    const catIds = b.categoryIds ?? b.bigIds;
+    const hasPw = b.password != null && b.password !== '';
+    if (hasPw && String(b.password).length < 6) throw bad('密码至少 6 位');
+    let savedCatIds;
+    db.transaction(() => {
+      db.prepare('UPDATE users SET name = ?, role = ?, enabled = ? WHERE id = ?').run(name, role, enabled, id);
+      if (catIds != null) savedCatIds = setUserCategoryIds(id, catIds);
+      if (hasPw) {
+        db.prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?').run(hashPassword(b.password), needPwdChange(role, b.password), id);
+        if (id !== req.user.id) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      } else if (role === 'admin' && u.must_change_password) {
+        db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(id);
+      }
+      if (!enabled) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    })();
+    audit(req.user.id, 'update', 'user', id, { name, role, enabled, categoryIds: savedCatIds, passwordReset: hasPw });
     return { ok: true };
   });
 

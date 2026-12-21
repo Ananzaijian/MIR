@@ -171,20 +171,20 @@ export function setMine(ids) {
 
 /**
  * 搜索：关键字（编码、名称、规格、库位、堆放位名称、类别、备注），可按大类或小类筛；
- * mine：只看我负责的大类（没设负责大类时不限）。只选类别不输关键字也能列出来。
+ * mine：只看我负责的大类/小类（没设负责类别时不限）。只选类别不输关键字也能列出来。
  */
 export function searchMaterials({ q = '', categoryId = '', mine = false, offset = 0, limit = 60 }) {
   if (!data) return [];
   const kw = String(q).trim().toLowerCase();
   const cid = Number(categoryId) || 0;
   if (!kw && !cid) return [];
-  const myBigs = mine && data.mine.length ? new Set(data.mine) : null;
+  const myIds = mine && data.mine.length ? new Set(data.mine) : null;
   const out = [];
   let skip = offset;
   for (const m of data.mats) {
     const cat = data.catOf.get(m.categoryId);
     if (cid && m.categoryId !== cid && cat?.bigId !== cid) continue;
-    if (myBigs && !myBigs.has(cat?.bigId)) continue;
+    if (myIds && !myIds.has(m.categoryId) && !myIds.has(cat?.bigId)) continue;
     if (kw && !m.hay.includes(kw)) continue;
     if (skip > 0) {
       skip--;

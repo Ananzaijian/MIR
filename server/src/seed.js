@@ -15,7 +15,7 @@ if (process.argv.includes('--reset')) {
 
 const { db, migrate, hashPassword, dayStart } = await import('./db.js');
 const { saveFloor } = await import('./warehouse.js');
-const { categoryFromText, setUserBigIds } = await import('./categories.js');
+const { categoryFromText, setUserCategoryIds } = await import('./categories.js');
 const { processPhoto } = await import('./photos.js');
 const { submitInspection, rejectItems, resubmitItem, VALID } = await import('./service.js');
 
@@ -129,7 +129,7 @@ const materials = [];
   const bigs = db.prepare('SELECT id FROM categories WHERE parent_id IS NULL ORDER BY id').all().map((r) => r.id);
   users.forEach((u, i) => {
     if (i >= 8) return;
-    setUserBigIds(u.id, [bigs[i % bigs.length], ...(i % 2 ? [bigs[(i + 3) % bigs.length]] : [])]);
+    setUserCategoryIds(u.id, [bigs[i % bigs.length], ...(i % 2 ? [bigs[(i + 3) % bigs.length]] : [])]);
   });
 }
 

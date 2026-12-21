@@ -108,7 +108,7 @@ async function purge() {
         <div class="set">
           <div>
             <b>超期未巡检</b>
-            <p class="muted small">物料超过这么多天没人巡检，看板和手机端的库位都标橙色；巡检员负责的大类超过这么多天没人去，看板上他的卡片标红。</p>
+            <p class="muted small">物料超过这么多天没人巡检，看板和手机端的库位都标橙色；巡检员负责的类别超过这么多天没人去，看板上他的卡片标红。</p>
           </div>
           <div class="ctl"><input v-model.number="s.overdue_days" class="input num" type="number" min="1" max="90" required /> <span class="muted">天</span></div>
         </div>

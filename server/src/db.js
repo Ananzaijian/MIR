@@ -206,6 +206,16 @@ const MIGRATIONS = [
       CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_client ON photos(user_id, client_id) WHERE client_id IS NOT NULL;
     `);
   },
+  // 9：初始密码强制修改标记（巡检员密码仍为 123456 时标记为 1，登录后必须先改密码）
+  (db) => {
+    if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'must_change_password')) {
+      db.exec(`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0`);
+    }
+    const upd = db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?');
+    for (const u of db.prepare(`SELECT id, password_hash FROM users WHERE role = 'inspector'`).all()) {
+      if (verifyPassword(DEFAULT_INSPECTOR_PWD, u.password_hash)) upd.run(u.id);
+    }
+  },
 ];
 
 // 这些迁移会大改数据（5：清空旧布局和库位；6：货架按“排-层-架”重建），库里已有内容时先整库备份一份到 data/ 下
@@ -270,6 +280,8 @@ export function setSetting(key, value) {
 }
 
 // ---------- 密码 ----------
+export const DEFAULT_INSPECTOR_PWD = '123456';
+
 export function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
   return `${salt}:${crypto.scryptSync(String(pw), salt, 32).toString('hex')}`;
